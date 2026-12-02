@@ -426,6 +426,7 @@
   "invalidQuantity": "无效数量",
   "quantityBetween": "数量必须在1到100之间。",
   "paymentCompleted": "支付完成！",
+  "paymentFailed": "支付失败",
   "paymentExpired": "支付已过期",
   "paymentExpiredMessage": "支付已过期。请创建新的支付。",
   "refreshFailed": "刷新失败",

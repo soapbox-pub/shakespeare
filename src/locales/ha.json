@@ -417,6 +417,7 @@
   "invalidQuantity": "Yawan ba daidai ba ne",
   "quantityBetween": "Yawan dole ne ya kasance tsakanin 1 zuwa 100.",
   "paymentCompleted": "An kammala biyan kuɗi!",
+  "paymentFailed": "Biyan kuɗi bai yi nasara ba",
   "paymentExpired": "Biyan kuɗi ya ƙare",
   "paymentExpiredMessage": "Biyan kuɗi ya ƙare. Da fatan za a ƙirƙiri sabon biyan kuɗi.",
   "refreshFailed": "Sabuntawa ya gaza",

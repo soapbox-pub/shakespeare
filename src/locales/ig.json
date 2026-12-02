@@ -414,6 +414,7 @@
   "invalidQuantity": "Ọnụọgụgụ na-ezighị ezi",
   "quantityBetween": "Ọnụọgụgụ ga-abụrịrị n'etiti 1 na 100.",
   "paymentCompleted": "Emechara ịkwụ ụgwọ!",
+  "paymentFailed": "Ịkwụ ụgwọ emezughị",
   "paymentExpired": "Ịkwụ ụgwọ agwụla",
   "paymentExpiredMessage": "Ịkwụ ụgwọ agwụla. Biko mepụta ịkwụ ụgwọ ọhụrụ.",
   "refreshFailed": "Ịmegharị dara",

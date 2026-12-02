@@ -388,7 +388,10 @@ export function AIProviderConfigDialog({
     };
 
     if (paymentMethod === 'stripe') {
-      request.redirect_url = window.location.origin + '/settings/ai';
+      // Stripe sends the user back to a web page, so where Shakespeare runs
+      // from another scheme (an nsite or app in Din), send them to the web's.
+      const origin = /^https?:$/.test(window.location.protocol) ? window.location.origin : 'https://shakespeare.diy';
+      request.redirect_url = origin + '/settings/ai';
     }
 
     addCreditsMutation.mutate(request);

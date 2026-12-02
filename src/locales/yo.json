@@ -414,6 +414,7 @@
   "invalidQuantity": "Iye ti ko tọ",
   "quantityBetween": "Iye gbọdọ wa laarin 1 si 100.",
   "paymentCompleted": "Isanwo ti pari!",
+  "paymentFailed": "Isanwo kò ṣaṣeyọri",
   "paymentExpired": "Isanwo ti pari",
   "paymentExpiredMessage": "Isanwo ti pari. Jọwọ ṣẹda isanwo tuntun.",
   "refreshFailed": "Isọdọtun kuna",

@@ -426,6 +426,7 @@
   "invalidQuantity": "Quantidade inválida",
   "quantityBetween": "A quantidade deve estar entre 1 e 100.",
   "paymentCompleted": "Pagamento concluído!",
+  "paymentFailed": "Falha no pagamento",
   "paymentExpired": "Pagamento expirado",
   "paymentExpiredMessage": "O pagamento expirou. Por favor, crie um novo pagamento.",
   "refreshFailed": "Atualização falhou",

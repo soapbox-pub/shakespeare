@@ -9,7 +9,7 @@ import { useAICredits } from '@/hooks/useAICredits';
 import { AIProviderConfigDialog } from './AIProviderConfigDialog';
 import { ProjectPreviewConsoleError } from '@/lib/consoleMessages';
 import { nostrAuthError } from '@/lib/ai-client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { MalformedToolCallError } from '@/lib/errors/MalformedToolCallError';
 import { EmptyMessageError } from '@/lib/errors/EmptyMessageError';
 import { AIProvider } from '@/contexts/AISettingsContext';
@@ -119,8 +119,12 @@ function QuillyContent({ error, onDismiss, onNewChat, onOpenModelSelector, onTry
         case error.code === 'insufficient_quota': {
           // Only show credits dialog if we have a provider with nostr enabled
           if (provider?.nostr) {
+            // The provider says how much the request needed and how much is left.
+            const detail = (error.error as { message?: unknown } | undefined)?.message;
             return {
-              message: 'Your account is low on credits. Please add credits to keep creating.',
+              message: typeof detail === 'string' && detail
+                ? detail
+                : 'Your account is low on credits. Please add credits to keep creating.',
               showCreditsButton: true,
               actions: [],
             };
@@ -289,6 +293,12 @@ interface QuillyCreditsButtonProps {
 function QuillyCreditsButton({ provider }: QuillyCreditsButtonProps) {
   const [showCreditsDialog, setShowCreditsDialog] = useState(false);
   const credits = useAICredits(provider);
+  const { refetch } = credits;
+
+  // The balance may be minutes old: show what it is now.
+  useEffect(() => {
+    refetch();
+  }, [refetch]);
 
   return (
     <>

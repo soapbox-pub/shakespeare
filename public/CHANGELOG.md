@@ -1,5 +1,11 @@
 # Changelog
 
+## [9.23.2] - 2026-12-20
+
+### Fixed
+- Security: building a project you opened from someone else can no longer read your saved keys and settings, or anything else outside that project
+- Security: Python code that Shakespeare runs for you now runs walled off from Shakespeare itself, so it can't reach your login or saved settings
+
 ## [9.23.1] - 2026-12-19
 
 ### Fixed

@@ -318,7 +318,7 @@ export function PreviewPane({ projectId, activeTab, onToggleView, isPreviewable 
       }
 
       const result = await servePreviewFile(url.pathname, {
-        readDistFile: (path) => projectsManager.readFileBytes(projectId, 'dist' + path),
+        readDistFile: (path) => projectsManager.readDistFile(projectId, path),
         injectedScripts,
       });
       sendResponse({ jsonrpc: '2.0', result, id });

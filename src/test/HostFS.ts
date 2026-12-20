@@ -79,11 +79,13 @@ export class HostFS implements JSRuntimeFS {
     return fsp.rename(this.host(oldPath), this.host(newPath));
   }
 
-  readlink(path: string) {
-    return fsp.readlink(this.host(path));
+  /** Absolute targets are virtual paths, so they're stored under the root. */
+  async readlink(path: string) {
+    const target = await fsp.readlink(this.host(path));
+    return target.startsWith(this.root + '/') ? target.slice(this.root.length) : target;
   }
 
   symlink(target: string, path: string) {
-    return fsp.symlink(target, this.host(path));
+    return fsp.symlink(target.startsWith('/') ? this.host(target) : target, this.host(path));
   }
 }

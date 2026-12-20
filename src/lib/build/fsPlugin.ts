@@ -2,6 +2,7 @@ import { join, dirname, extname } from "path-browserify";
 
 import type { Loader, Plugin } from "esbuild-wasm";
 import type { JSRuntimeFS } from '@/lib/JSRuntime';
+import { isInside, readFileInside, statInside } from '@/lib/projectPath';
 
 import { detectWorkersAndAssets, type WorkerMatch, type AssetMatch } from "./workerPlugin";
 
@@ -72,10 +73,18 @@ export function fsPlugin(options: FsPluginOptions): Plugin {
           const [path, query] = args.path.split("?");
           const params = new URLSearchParams(query);
 
+          // Only the project's own files go into the bundle (onResolve already
+          // keeps to them; this holds even if something else hands us a path).
+          const read = ((encoding?: "utf8") =>
+            encoding ? readFileInside(fs, cwd, path, encoding) : readFileInside(fs, cwd, path)) as {
+            (): Promise<Uint8Array>;
+            (encoding: "utf8"): Promise<string>;
+          };
+
           // https://vite.dev/guide/assets.html#importing-asset-as-string
           if (params.has("raw")) {
             return {
-              contents: await fs.readFile(path, "utf8"),
+              contents: await read("utf8"),
               loader: "text",
             };
           }
@@ -85,12 +94,12 @@ export function fsPlugin(options: FsPluginOptions): Plugin {
           // Handle static assets
           if (!["ts", "tsx", "js", "jsx", "mjs", "cjs", "css", "json"].includes(ext)) {
             return {
-              contents: await fs.readFile(path),
+              contents: await read(),
               loader: "file",
             };
           }
 
-          let contents = await fs.readFile(path, "utf8");
+          let contents = await read("utf8");
 
           // Run worker/asset detection on source-code files. This only
           // does any real work if the file contains `new URL(`; the
@@ -144,6 +153,11 @@ interface ResolveContext {
  * Resolve a module specifier against an importer. This mirrors the
  * resolution rules used by the fs plugin's onResolve handler so it
  * can be reused by the worker/asset detection pass.
+ *
+ * Only files inside the project (`cwd`) resolve: an absolute specifier is
+ * taken from the project root, as Vite does (`/src/main.tsx`), and anything
+ * that leads out of the project, by `../` or by a symbolic link, doesn't
+ * resolve. The result is the file's real path, with links resolved.
  */
 export async function resolveFromImporter(
   path: string,
@@ -154,9 +168,11 @@ export async function resolveFromImporter(
 
   let resolved: string | undefined;
 
-  // Handle absolute paths
+  // Absolute paths: the project's own (entry points, the paths this resolver
+  // returns), else from the project root
   if (path.startsWith("/")) {
-    resolved = path;
+    const [pathname] = path.split("?");
+    resolved = isInside(pathname, cwd) ? path : join(cwd, path);
   }
   // Handle @/ alias
   else if (path.startsWith("@/")) {
@@ -203,8 +219,10 @@ export async function resolveFromImporter(
   // Vite query parameters https://vite.dev/guide/assets
   const [cleaned, query] = resolved.split("?");
 
+  if (!isInside(cleaned, cwd)) return undefined;
+
   try {
-    resolved = await tryFileVariants(fs, cleaned);
+    resolved = await tryFileVariants(fs, cwd, cleaned);
   } catch {
     return undefined;
   }
@@ -214,14 +232,15 @@ export async function resolveFromImporter(
 
 async function tryFileVariants(
   fs: JSRuntimeFS,
+  root: string,
   basePath: string,
 ): Promise<string> {
   const extensions = [".ts", ".tsx", ".js", ".jsx", ".css"];
-  const stat = await statSafe(fs, basePath);
+  const stat = await statSafeInside(fs, root, basePath);
 
   // If it's a file, check if it exists
   if (stat.isFile()) {
-    return basePath;
+    return stat.path;
   }
 
   // If it's a directory, try package.json first, then index files
@@ -229,7 +248,7 @@ async function tryFileVariants(
     // Try to read package.json for entry point
     try {
       const packageJsonPath = join(basePath, "package.json");
-      const packageJsonText = await fs.readFile(packageJsonPath, "utf8");
+      const packageJsonText = await readFileInside(fs, root, packageJsonPath, "utf8");
       const packageJson = JSON.parse(packageJsonText);
 
       // Check for various entry point fields
@@ -243,17 +262,17 @@ async function tryFileVariants(
         ? join(basePath, entryPoint)
         : join(basePath, 'index.js');
 
-      const entryStat = await statSafe(fs, entryPath);
+      const entryStat = await statSafeInside(fs, root, entryPath);
       if (entryStat.isFile()) {
-        return entryPath;
+        return entryStat.path;
       }
 
       // Try with different extensions if the entry point doesn't exist
       for (const ext of extensions) {
         const entryWithExt = entryPath.replace(/\.[^.]+$/, '') + ext;
-        const entryExtStat = await statSafe(fs, entryWithExt);
+        const entryExtStat = await statSafeInside(fs, root, entryWithExt);
         if (entryExtStat.isFile()) {
-          return entryWithExt;
+          return entryExtStat.path;
         }
       }
     } catch {
@@ -263,9 +282,9 @@ async function tryFileVariants(
     // Fall back to trying index files
     for (const ext of extensions) {
       const indexFile = join(basePath, "index" + ext);
-      const indexStat = await statSafe(fs, indexFile);
+      const indexStat = await statSafeInside(fs, root, indexFile);
       if (indexStat.isFile()) {
-        return indexFile;
+        return indexStat.path;
       }
     }
   }
@@ -273,9 +292,9 @@ async function tryFileVariants(
   // Try direct file with extensions
   for (const ext of extensions) {
     const full = basePath + ext;
-    const fullStat = await statSafe(fs, full);
+    const fullStat = await statSafeInside(fs, root, full);
     if (fullStat.isFile()) {
-      return full;
+      return fullStat.path;
     }
   }
 
@@ -283,13 +302,15 @@ async function tryFileVariants(
   throw new Error("File not found");
 }
 
-async function statSafe(fs: JSRuntimeFS, filePath: string): Promise<{ isFile(): boolean; isDirectory(): boolean }> {
-  try {
-    return await fs.stat(filePath);
-  } catch {
-    return {
-      isFile: () => false,
-      isDirectory: () => false,
-    };
-  }
+/** stat that sees only what's inside the project: anything else is missing. */
+async function statSafeInside(
+  fs: JSRuntimeFS,
+  root: string,
+  filePath: string,
+): Promise<{ path: string; isFile(): boolean; isDirectory(): boolean }> {
+  return await statInside(fs, root, filePath) ?? {
+    path: filePath,
+    isFile: () => false,
+    isDirectory: () => false,
+  };
 }

@@ -3,6 +3,7 @@ import { join } from 'path-browserify';
 
 import type { Tool, ToolResult } from './Tool';
 import type { JSRuntimeFS } from '../JSRuntime';
+import { readFileInside } from '../projectPath';
 import { AgentBrowser, getAgentBrowser, type AgentCall, type AgentResult, type Viewport } from '../preview/AgentBrowser';
 import { deriveIframeSubdomain } from '../iframeSubdomain';
 import { decodeBase64 } from '@std/encoding/base64';
@@ -130,7 +131,7 @@ Use this after building to confirm that pages render without errors and that the
       const origin = `https://${deriveIframeSubdomain('agent', this.projectId)}.${this.previewDomain}`;
       return new AgentBrowser({
         origin,
-        readDistFile: (path) => this.fs.readFile(join(this.cwd, 'dist', path)),
+        readDistFile: (path) => readFileInside(this.fs, join(this.cwd, 'dist'), join(this.cwd, 'dist', path)),
       });
     });
   }

@@ -123,6 +123,8 @@ AI filesystem access through tools (including shell commands via ShellTool) has 
 - **Write operations**: Restricted to current project directory and `/tmp/` directory (including subdirectories)
 - **Copy operations**: Can copy from any absolute path to relative paths or `/tmp/`, but cannot copy from relative to absolute paths outside allowed areas
 
+Projects are untrusted (a shared link clones and builds one), and the preview runs their code, so what the build and the preview read on their own stays inside the project (`src/lib/projectPath.ts`): imports resolve only to project files (an absolute specifier is taken from the project root, as in Vite), `../` can't leave the project, and symbolic links are followed only while they stay inside it, for imports, `index.html`, `package.json`, `tsconfig.json`, the lockfile, `public/` and the preview's `dist`. `dist` is cleared without following links before each build.
+
 #### Web Workers and Asset URLs
 
 Shakespeare's esbuild-wasm build pipeline supports the Vite/webpack-compatible patterns for loading Web Workers and static assets:

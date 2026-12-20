@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { buildProject, updateCSPForEsmSh } from './index';
-import { copyFiles } from '../copyFiles';
 import type { JSRuntimeFS } from '../JSRuntime';
 
 // Mock esbuild
@@ -35,11 +34,6 @@ vi.mock('../esbuild', () => ({
   })),
 }));
 
-// Mock copyFiles
-vi.mock('../copyFiles', () => ({
-  copyFiles: vi.fn(),
-}));
-
 describe('buildProject', () => {
   let mockFS: JSRuntimeFS;
   let mockDOMParser: DOMParser;
@@ -56,7 +50,8 @@ describe('buildProject', () => {
       unlink: vi.fn(),
       rmdir: vi.fn(),
       rename: vi.fn(),
-      lstat: vi.fn(),
+      // No symbolic links: lstat answers as stat does
+      lstat: vi.fn(async (path: string) => mockFS.stat(path)),
       readlink: vi.fn(),
       symlink: vi.fn(),
     } as JSRuntimeFS;
@@ -131,29 +126,11 @@ describe('buildProject', () => {
       });
 
     vi.mocked(mockFS.readdir)
-      .mockImplementation(async (path: string, _options?: { withFileTypes?: boolean }) => {
-        if (path === '/test/project/public') {
-          return [
-            { name: 'favicon.ico', isDirectory: () => false, isFile: () => true },
-            { name: 'images', isDirectory: () => true, isFile: () => false },
-          ];
-        }
-        if (path === '/test/project/public/images') {
-          return [
-            { name: 'logo.png', isDirectory: () => false, isFile: () => true },
-          ];
-        }
+      .mockImplementation(async (path: string) => {
+        if (path === '/test/project/public') return ['favicon.ico', 'images'];
+        if (path === '/test/project/public/images') return ['logo.png'];
         return [];
       });
-
-    // Mock additional filesystem operations for buildProject
-    vi.mocked(mockFS.readdir).mockImplementation(async (path: string) => {
-      // Handle regular readdir calls for dist cleanup
-      if (path === '/test/project/dist') {
-        return [];
-      }
-      return [];
-    });
 
     vi.mocked(mockFS.mkdir).mockResolvedValue(undefined);
     vi.mocked(mockFS.writeFile).mockResolvedValue(undefined);
@@ -173,9 +150,8 @@ describe('buildProject', () => {
     expect(Object.keys(result.files)).not.toContain('stdin-def456.css');
 
     // Public files should be copied to filesystem, not included in files object
-    // Verify copyFiles was called for public directory
-    expect(mockFS.stat).toHaveBeenCalledWith('/test/project/public');
-    expect(copyFiles).toHaveBeenCalledWith(mockFS, mockFS, '/test/project/public', '/test/project/dist');
+    expect(mockFS.writeFile).toHaveBeenCalledWith('/test/project/dist/favicon.ico', new Uint8Array([10, 11, 12]));
+    expect(mockFS.writeFile).toHaveBeenCalledWith('/test/project/dist/images/logo.png', new Uint8Array([20, 21, 22]));
 
     // Should have correct metadata
     expect(result.outputPath).toBe('/test/project/dist');
@@ -236,7 +212,7 @@ describe('buildProject', () => {
     expect(Object.keys(result.files)).not.toContain('favicon.ico');
 
     // Should not try to copy public files if directory doesn't exist
-    expect(copyFiles).not.toHaveBeenCalled();
+    expect(mockFS.readdir).not.toHaveBeenCalledWith('/test/project/public');
   });
 
   it('should handle empty public directory', async () => {
@@ -295,7 +271,7 @@ describe('buildProject', () => {
     expect(Object.keys(result.files)).toHaveLength(2);
 
     // Should try to copy public files but directory is empty
-    expect(copyFiles).toHaveBeenCalledWith(mockFS, mockFS, '/test/project/public', '/test/project/dist');
+    expect(mockFS.readdir).toHaveBeenCalledWith('/test/project/public');
   });
 
   it('should support yarn.lock when package-lock.json is missing', async () => {

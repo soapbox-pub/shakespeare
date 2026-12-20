@@ -4,6 +4,7 @@ import { Git } from '@/lib/git';
 import type { JSRuntimeFS } from '@/lib/JSRuntime';
 import { ensurePersistentStorage } from '@/lib/persistentStorage';
 import { DotAI } from '@/lib/DotAI';
+import { readFileInside } from '@/lib/projectPath';
 import { moveChatDraft, writeChatDraft } from '@/lib/chatDrafts';
 
 // Polyfill Buffer for browser
@@ -649,22 +650,14 @@ export class ProjectsManager {
     }
   }
 
-  async readFileBytes(projectId: string, filePath: string): Promise<Uint8Array> {
-    const fullPath = `${this.dir}/${projectId}/${filePath}`;
-    try {
-      const stat = await this.fs.stat(fullPath);
-      if (stat.isFile()) {
-        return await this.fs.readFile(fullPath);
-      } else {
-        throw new Error(`Path is not a file: ${filePath}`);
-      }
-    } catch (error) {
-      const fsError = error as NodeJS.ErrnoException;
-      if (fsError.code === 'ENOENT') {
-        throw new Error(`File not found: ${filePath}`);
-      }
-      throw error;
-    }
+  /**
+   * Read a file of the project's built `dist` directory, for the preview.
+   * Only files really inside dist are served: not `../` or symbolic links out
+   * of it, since the preview runs the project's code and could send them on.
+   */
+  async readDistFile(projectId: string, path: string): Promise<Uint8Array> {
+    const dist = `${this.dir}/${projectId}/dist`;
+    return readFileInside(this.fs, dist, `${dist}/${path}`);
   }
 
   async writeFile(projectId: string, filePath: string, content: string): Promise<void> {

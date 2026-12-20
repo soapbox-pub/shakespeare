@@ -1,7 +1,7 @@
 import * as JSONC from "jsonc-parser";
 import { join } from "path-browserify";
 import { getEsbuild } from "@/lib/esbuild";
-import { copyFiles } from "@/lib/copyFiles";
+import { copyTreeInside, readFileInside, removeTree, statInside } from "@/lib/projectPath";
 import { addDomainToCSP } from "@/lib/csp";
 
 import { shakespearePlugin } from "./shakespearePlugin";
@@ -78,6 +78,9 @@ export function detectTailwindVariant(packageJson: PackageJson): TailwindVariant
 /**
  * Read package.json, the lockfile, and tsconfig.json from project
  * Exported for use by deployment adapters that need to bundle workers
+ *
+ * Like everything the build reads, they must be the project's own files: a
+ * symbolic link out of the project doesn't count (see `projectPath.ts`).
  */
 export async function readBuildContext(
   fs: JSRuntimeFS,
@@ -86,10 +89,7 @@ export async function readBuildContext(
   // Read package.json
   let packageJson: PackageJson;
   try {
-    const packageJsonText = await fs.readFile(
-      `${projectPath}/package.json`,
-      "utf8",
-    );
+    const packageJsonText = await readFileInside(fs, projectPath, `${projectPath}/package.json`, "utf8");
     packageJson = JSON.parse(packageJsonText);
   } catch {
     packageJson = {};
@@ -98,10 +98,7 @@ export async function readBuildContext(
   // Try to read tsconfig.json
   let tsconfig: TsConfig | undefined;
   try {
-    const tsconfigText = await fs.readFile(
-      `${projectPath}/tsconfig.json`,
-      "utf8",
-    );
+    const tsconfigText = await readFileInside(fs, projectPath, `${projectPath}/tsconfig.json`, "utf8");
     tsconfig = JSONC.parse(tsconfigText);
   } catch {
     // tsconfig.json is optional
@@ -109,7 +106,7 @@ export async function readBuildContext(
   }
 
   const found = await readLockfile(
-    (file) => fs.readFile(`${projectPath}/${file}`, "utf8").catch(() => undefined),
+    (file) => readFileInside(fs, projectPath, `${projectPath}/${file}`, "utf8").catch(() => undefined),
     packageJson,
   );
   const packageLock = found?.lock ?? { packages: {} };
@@ -175,10 +172,7 @@ async function bundle(
   const domParser = options.domParser ?? await createDOMParser();
   const esbuild = await getEsbuild();
 
-  const indexHtmlText = await fs.readFile(
-    `${projectPath}/index.html`,
-    "utf8",
-  );
+  const indexHtmlText = await readFileInside(fs, projectPath, `${projectPath}/index.html`, "utf8");
 
   // Read build context (package.json, package-lock.json, tsconfig.json)
   const context = await readBuildContext(fs, projectPath);
@@ -197,7 +191,7 @@ async function bundle(
 
       // Files in the public directory take precedence over source files
       if (scriptSrc.startsWith("/")) {
-        if (await fileExists(fs, join(projectPath, "public", scriptSrc))) {
+        if (await fileExists(fs, projectPath, join(projectPath, "public", scriptSrc))) {
           continue;
         }
       }
@@ -216,7 +210,7 @@ async function bundle(
   const tailwindVariant = detectTailwindVariant(context.packageJson);
   if (tailwindVariant === "v3") {
     for (const path of ["tailwind.config.ts", "tailwind.config.js"]) {
-      if (await fileExists(fs, join(projectPath, path))) {
+      if (await fileExists(fs, projectPath, join(projectPath, path))) {
         entryPoints.push(`shakespeare:${path}`);
         break;
       }
@@ -366,7 +360,7 @@ async function bundle(
   for (const asset of collectedAssets) {
     let outName = assetPathToFilename.get(asset.resolvedPath);
     if (!outName) {
-      const bytes = await fs.readFile(asset.resolvedPath);
+      const bytes = await readFileInside(fs, projectPath, asset.resolvedPath);
       const data = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(String(bytes));
       const hash = await shortContentHash(data);
       const base = asset.resolvedPath.split("/").pop() ?? "asset";
@@ -470,7 +464,7 @@ export async function buildProject(options: BuildProjectOptions): Promise<{
 
   // Check if index.html exists
   try {
-    await fs.readFile(`${projectPath}/index.html`, "utf8");
+    await readFileInside(fs, projectPath, `${projectPath}/index.html`, "utf8");
   } catch {
     throw new Error(`❌ Could not find index.html at ${projectPath}. This is required for building the project.`);
   }
@@ -478,17 +472,10 @@ export async function buildProject(options: BuildProjectOptions): Promise<{
   // Run the build
   const dist = await bundle(options);
 
-  // Delete all existing files in output directory
-  try {
-    const distFiles = await fs.readdir(outputPath);
-    for (const file of distFiles) {
-      await fs.unlink(`${outputPath}/${file}`);
-    }
-  } catch {
-    // Ignore errors (e.g., directory doesn't exist)
-  }
-
-  // Create output directory if it doesn't exist
+  // Start from an empty output directory. It's removed without following
+  // symbolic links: a project could have one in place of dist/ (or inside
+  // it), and writing through it would write outside the project.
+  await removeTree(fs, outputPath);
   await fs.mkdir(outputPath, { recursive: true });
 
   // Write all built files to output directory
@@ -496,23 +483,18 @@ export async function buildProject(options: BuildProjectOptions): Promise<{
     await fs.writeFile(`${outputPath}/${path}`, contents);
   }
 
-  // Copy files from public directory if it exists
-  try {
-    const publicPath = `${projectPath}/public`;
-    const stat = await fs.stat(publicPath);
-    if (stat.isDirectory()) {
-      await copyFiles(fs, fs, publicPath, outputPath);
-    }
-  } catch {
-    // Public directory doesn't exist, which is fine
+  // Copy files from public directory if it exists, following only
+  // symbolic links that stay in the project
+  const publicStat = await statInside(fs, projectPath, `${projectPath}/public`);
+  if (publicStat?.isDirectory()) {
+    await copyTreeInside(fs, projectPath, publicStat.path, outputPath);
   }
 
   // Copy NIP.md if it exists in project root
   try {
-    const nipMdPath = `${projectPath}/NIP.md`;
-    const nipMdStat = await fs.stat(nipMdPath);
-    if (nipMdStat.isFile()) {
-      const nipMdContent = await fs.readFile(nipMdPath);
+    const nipMdStat = await statInside(fs, projectPath, `${projectPath}/NIP.md`);
+    if (nipMdStat?.isFile()) {
+      const nipMdContent = await fs.readFile(nipMdStat.path);
       await fs.writeFile(`${outputPath}/NIP.md`, nipMdContent);
     }
   } catch {
@@ -538,13 +520,8 @@ export async function buildProject(options: BuildProjectOptions): Promise<{
   };
 }
 
-async function fileExists(fs: JSRuntimeFS, path: string): Promise<boolean> {
-  try {
-    const stat = await fs.stat(path);
-    return stat.isFile();
-  } catch {
-    return false;
-  }
+async function fileExists(fs: JSRuntimeFS, root: string, path: string): Promise<boolean> {
+  return (await statInside(fs, root, path))?.isFile() ?? false;
 }
 
 /** Updates CSP to allow ESM CDN for scripts, assets, fonts, and CSS */

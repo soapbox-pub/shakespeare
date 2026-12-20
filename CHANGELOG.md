@@ -1,5 +1,12 @@
 # Changelog
 
+## [9.23.1] - 2026-12-19
+
+### Fixed
+- Security: opening a project can no longer make Shakespeare run code of the project's choosing while it checks your types. The TypeScript checker now comes only from the official npm registry, verified against the registry's own fingerprint
+- When you run out of credits, Shakespeare shows your provider's own message and refreshes the balance on screen
+- Card payments return you to Shakespeare in apps where the page isn't on a regular web address
+
 ## [9.23.0] - 2026-11-25
 
 ### Added

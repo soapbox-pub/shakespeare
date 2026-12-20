@@ -2,10 +2,12 @@ import type TS from 'typescript';
 import semver from 'semver';
 
 import {
+  fetchCompiler,
   fetchPackage,
+  resolveCompiler,
   resolveFromRegistry,
-  selectCompilerFiles,
   selectTypeFiles,
+  type CompilerRelease,
   type LockEntry,
   type PackageCache,
   type PackageFiles,
@@ -146,54 +148,77 @@ function parseJson<T>(text: string | undefined): T | undefined {
   }
 }
 
-async function loadPackage(
-  cache: PackageCache,
-  source: PackageSource,
-  kind: 'types' | 'compiler',
-): Promise<PackageFiles> {
-  const key = `${kind}:${source.resolved}`;
+/**
+ * Dependency packages, for their types only. Their JavaScript is never kept,
+ * let alone run, so a tarball from the project's lockfile is safe to read.
+ */
+async function loadTypes(cache: PackageCache, source: PackageSource): Promise<PackageFiles> {
+  const key = `types:${source.resolved}`;
   const cached = await cache.get(key);
   if (cached) return cached;
-  const pkg = await fetchPackage(source, kind === 'types' ? selectTypeFiles : selectCompilerFiles);
+  const pkg = await fetchPackage(source, selectTypeFiles);
   await cache.put(key, pkg);
   return pkg;
 }
 
-/** Find the compiler to run: the project's own, unless it can't run in a browser. */
-async function chooseCompiler(
+/**
+ * The compiler, which is evaluated: always the npm registry's tarball, checked
+ * against the registry's sha512, and cached by that hash.
+ */
+async function loadCompilerFiles(cache: PackageCache, release: CompilerRelease): Promise<PackageFiles> {
+  const key = `compiler:typescript@${release.version}:${release.integrity}`;
+  const cached = await cache.get(key);
+  if (cached) return cached;
+  const pkg = await fetchCompiler(release);
+  await cache.put(key, pkg);
+  return pkg;
+}
+
+/**
+ * Find the compiler to run. The project only picks a version (its locked one,
+ * else its declared range); where it comes from and what it must hash to are
+ * decided by the npm registry. The lockfile's `resolved` and `integrity` for
+ * typescript are never used.
+ */
+export async function chooseCompiler(
   lock: PackageLock | undefined,
   declared: string | undefined,
   notes: string[],
-): Promise<PackageSource & { version: string }> {
-  const locked = lock?.packages?.['node_modules/typescript'];
-  if (locked?.resolved && locked.version && semver.major(locked.version) < 7) {
-    return { resolved: locked.resolved, integrity: locked.integrity, version: locked.version };
+): Promise<CompilerRelease> {
+  const lockedVersion = semver.valid(lock?.packages?.['node_modules/typescript']?.version ?? '');
+  const declaredRange = declared && semver.validRange(declared) ? declared : undefined;
+  const declaredMin = declaredRange ? semver.minVersion(declaredRange) : null;
+
+  const wanted = lockedVersion ?? declaredMin?.version;
+  if (wanted && semver.major(wanted) >= 7) {
+    notes.push(`tsc: TypeScript ${wanted} is native code and can't run in the browser; checking with TypeScript ${FALLBACK_COMPILER_RANGE.slice(1)}.x instead.`);
   }
 
-  const declaredMin = declared && semver.validRange(declared) ? semver.minVersion(declared) : null;
-  const range = declaredMin && declaredMin.major < 7 ? declared! : FALLBACK_COMPILER_RANGE;
-  const version = locked?.version ?? declaredMin?.version;
-  if (version && semver.major(version) >= 7) {
-    notes.push(`tsc: TypeScript ${version} is native code and can't run in the browser; checking with TypeScript ${FALLBACK_COMPILER_RANGE.slice(1)}.x instead.`);
-  }
+  const specs: string[] = [];
+  if (lockedVersion && semver.major(lockedVersion) < 7) specs.push(lockedVersion);
+  if (declaredRange && declaredMin && declaredMin.major < 7) specs.push(declaredRange);
+  specs.push(FALLBACK_COMPILER_RANGE);
 
-  const resolved = await resolveFromRegistry('typescript', range);
-  if (!resolved) throw new Error(`could not find a TypeScript release matching ${range}`);
-  return resolved;
+  for (const spec of specs) {
+    const release = await resolveCompiler(spec);
+    if (release) return release;
+  }
+  throw new Error(`could not find a TypeScript release matching ${FALLBACK_COMPILER_RANGE}`);
 }
 
-function loadCompiler(source: PackageSource, env: TscEnvironment): Promise<Compiler> {
-  let compiler = compilers.get(source.resolved);
+function loadCompiler(release: CompilerRelease, env: TscEnvironment): Promise<Compiler> {
+  const key = release.integrity;
+  let compiler = compilers.get(key);
   if (!compiler) {
-    compiler = loadPackage(env.cache, source, 'compiler').then((pkg) => ({
+    compiler = loadCompilerFiles(env.cache, release).then((pkg) => ({
       ts: env.evaluateCompiler(pkg.files['lib/typescript.js']),
       libs: { files: Object.fromEntries(Object.entries(pkg.files).filter(([p]) => p.endsWith('.d.ts'))), stubs: [] },
       sourceFiles: new Map(),
       versions: new Map(),
       nextVersion: 0,
     }));
-    compilers.set(source.resolved, compiler);
-    compiler.catch(() => compilers.delete(source.resolved));
+    compilers.set(key, compiler);
+    compiler.catch(() => compilers.delete(key));
   }
   return compiler;
 }
@@ -534,7 +559,7 @@ class Session {
       try {
         const resolved = await source();
         if (!resolved) return;
-        vfs.mount(`${this.root}/${key}`, await loadPackage(this.env.cache, resolved, 'types'), key);
+        vfs.mount(`${this.root}/${key}`, await loadTypes(this.env.cache, resolved), key);
         added++;
       } catch (error) {
         notes.push(`tsc: could not fetch ${key.replace(/^.*node_modules\//, '')}: ${error instanceof Error ? error.message : String(error)}`);
@@ -596,11 +621,11 @@ export class TscService {
     }
     const lock = project.lock.value;
     const declaredTs = rootPackage.devDependencies?.typescript ?? rootPackage.dependencies?.typescript;
-    const compilerSource = await chooseCompiler(lock, declaredTs, notes);
-    const compiler = await loadCompiler(compilerSource, this.env);
+    const release = await chooseCompiler(lock, declaredTs, notes);
+    const compiler = await loadCompiler(release, this.env);
 
     // Dependencies or the compiler changed: start over, keeping what carries across.
-    const key = [compilerSource.resolved, lockText, packageText].join('\0');
+    const key = [release.integrity, lockText, packageText].join('\0');
     if (project.session?.key === key) {
       project.session.update(changed, removed);
     } else {

@@ -1,7 +1,9 @@
 import { dirname, join } from 'path-browserify';
 
 import type { JSRuntimeFS } from '../JSRuntime';
+import { isInside, realpathInside } from '../projectPath';
 import type { PythonMode, PythonRequest, PythonResult } from './runPython';
+import { createPythonSandbox, type PythonSandbox } from './sandbox';
 
 export { PYTHON_VERSION } from './runPython';
 
@@ -17,7 +19,7 @@ interface Pending {
   timer?: ReturnType<typeof setTimeout>;
 }
 
-let worker: Worker | undefined;
+let sandbox: Promise<PythonSandbox> | undefined;
 let nextId = 0;
 const pending = new Map<number, Pending>();
 /** What the worker holds of each root: file path -> modification stamp. */
@@ -26,8 +28,9 @@ let queue: Promise<unknown> = Promise.resolve();
 
 /** Stop the worker, failing whatever it was running. The next run starts a fresh interpreter. */
 function stopWorker(error: Error): void {
-  worker?.terminate();
-  worker = undefined;
+  const stopping = sandbox;
+  sandbox = undefined;
+  stopping?.then((s) => s.terminate(), () => {});
   synced.clear();
   for (const request of pending.values()) {
     clearTimeout(request.timer);
@@ -36,55 +39,69 @@ function stopWorker(error: Error): void {
   pending.clear();
 }
 
-function getWorker(): Worker {
-  if (!worker) {
-    worker = new Worker(new URL('./python.worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (event: MessageEvent<WorkerReply>) => {
-      const { id, started, result, error } = event.data;
-      const request = pending.get(id);
-      if (!request) return;
-      if (started) {
-        request.timer = setTimeout(
-          () => stopWorker(new TimeoutError(`timed out after ${RUN_TIMEOUT_MS / 1000} seconds`)),
-          RUN_TIMEOUT_MS,
-        );
-        return;
-      }
-      clearTimeout(request.timer);
-      pending.delete(id);
-      if (error !== undefined) request.reject(new Error(error));
-      else request.resolve(result!);
-    };
-    worker.onerror = (event) => stopWorker(new Error(event.message || 'python worker crashed'));
+/** Python's worker, in a sandbox with an opaque origin (see sandbox.ts). */
+function getSandbox(): Promise<PythonSandbox> {
+  if (!sandbox) {
+    const starting = createPythonSandbox({
+      onMessage: (data) => onReply(data as WorkerReply),
+      onError: (message) => stopWorker(new Error(message || 'python worker crashed')),
+    });
+    sandbox = starting;
+    starting.catch(() => {
+      if (sandbox === starting) sandbox = undefined;
+    });
   }
-  return worker;
+  return sandbox;
+}
+
+function onReply(reply: WorkerReply): void {
+  const { id, started, result, error } = reply ?? {};
+  const request = typeof id === 'number' ? pending.get(id) : undefined;
+  if (!request) return;
+  if (started) {
+    request.timer = setTimeout(
+      () => stopWorker(new TimeoutError(`timed out after ${RUN_TIMEOUT_MS / 1000} seconds`)),
+      RUN_TIMEOUT_MS,
+    );
+    return;
+  }
+  clearTimeout(request.timer);
+  pending.delete(id);
+  if (error !== undefined) request.reject(new Error(String(error)));
+  else request.resolve(result!);
 }
 
 class TimeoutError extends Error {}
 
-function post(request: PythonRequest): Promise<PythonResult> {
+async function post(request: PythonRequest): Promise<PythonResult> {
+  const worker = await getSandbox();
   const id = nextId++;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    getWorker().postMessage({ id, request });
+    worker.post({ id, request });
   });
 }
 
-/** List a root's files with a stamp that changes whenever a file is written, and its directories. */
+/**
+ * List a root's files with a stamp that changes whenever a file is written, and its directories.
+ * Symbolic links aren't followed (a project's could lead anywhere in the VFS), so Python doesn't see them.
+ */
 async function listFiles(fs: JSRuntimeFS, dir: string, stamps: Map<string, string>, dirs: string[]): Promise<void> {
-  let entries;
+  let names;
   try {
-    entries = await fs.readdir(dir, { withFileTypes: true });
+    names = await fs.readdir(dir);
   } catch {
     return;
   }
   dirs.push(dir);
-  for (const entry of entries) {
-    const path = join(dir, entry.name);
+  for (const name of names) {
+    const path = join(dir, name);
+    const entry = await fs.lstat(path).catch(() => undefined);
+    if (!entry) continue;
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) await listFiles(fs, path, stamps, dirs);
+      if (!SKIP_DIRS.has(name)) await listFiles(fs, path, stamps, dirs);
     } else if (entry.isFile()) {
-      const stat = await fs.stat(path);
+      const stat = entry;
       // Without an mtime, a unique stamp makes the file count as changed.
       stamps.set(path, stat.mtimeMs === undefined ? `?${nextId++}` : `${stat.mtimeMs}:${stat.size}`);
     }
@@ -152,15 +169,47 @@ async function runPython(fs: JSRuntimeFS, options: PythonOptions): Promise<Pick<
     throw error;
   }
 
-  const stderr = [result.stderr];
+  const stderr = [String(result.stderr ?? '')];
   try {
-    for (const dir of result.mkdirs) await fs.mkdir(dir, { recursive: true });
-    for (const [path, data] of Object.entries(result.writes)) {
+    // The worker runs project-controlled code, so what it asks to change is
+    // checked: only paths under the roots, and not through a symbolic link
+    // that leads out of them.
+    const inRoots = async (path: unknown): Promise<boolean> => {
+      if (typeof path !== 'string' || !path.startsWith('/')) return false;
+      const root = roots.find((root) => isInside(path, root));
+      if (!root || isRootItself(path, root)) return false;
+      try {
+        await realpathInside(fs, root, path);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const refused: string[] = [];
+    const allowed = async <T>(items: T[], pathOf: (item: T) => unknown): Promise<T[]> => {
+      const ok: T[] = [];
+      for (const item of Array.isArray(items) ? items : []) {
+        if (await inRoots(pathOf(item))) ok.push(item);
+        else refused.push(String(pathOf(item)));
+      }
+      return ok;
+    };
+    const mkdirs = await allowed(result.mkdirs, (dir) => dir);
+    const writes = await allowed(Object.entries(result.writes ?? {}), ([path]) => path);
+    const deletes = await allowed(result.deletes, (path) => path);
+    const rmdirs = await allowed(result.rmdirs, (dir) => dir);
+    if (refused.length > 0) stderr.push(`python3: not written back (outside the project and /tmp): ${refused.join(', ')}\n`);
+
+    for (const dir of mkdirs) await fs.mkdir(dir, { recursive: true });
+    for (const [path, data] of writes) {
+      if (!ArrayBuffer.isView(data)) continue;
       await fs.mkdir(dirname(path), { recursive: true });
+      // The directories made may be links; check again now that they exist.
+      if (!(await inRoots(path))) continue;
       await fs.writeFile(path, data);
     }
-    for (const path of result.deletes) await fs.unlink(path).catch(() => {});
-    for (const dir of [...result.rmdirs].reverse()) await fs.rmdir(dir).catch(() => {});
+    for (const path of deletes) await fs.unlink(path).catch(() => {});
+    for (const dir of [...rmdirs].reverse()) await fs.rmdir(dir).catch(() => {});
     // The worker now holds exactly what the roots contain.
     const after = await listRoots(fs, roots);
     for (const [root, files] of after.stamps) synced.set(root, files);
@@ -168,5 +217,9 @@ async function runPython(fs: JSRuntimeFS, options: PythonOptions): Promise<Pick<
     stderr.push(`python3: writing files back failed: ${error instanceof Error ? error.message : String(error)}\n`);
   }
 
-  return { stdout: result.stdout, stderr: stderr.join(''), exitCode: result.exitCode };
+  return { stdout: String(result.stdout ?? ''), stderr: stderr.join(''), exitCode: Number(result.exitCode) };
+}
+
+function isRootItself(path: string, root: string): boolean {
+  return isInside(root, path);
 }

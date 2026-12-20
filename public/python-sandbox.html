@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Python</title>
+    <!--
+      Shakespeare loads this page in an iframe sandboxed with only allow-scripts,
+      so it has an opaque origin: none of Shakespeare's storage (IndexedDB, Cache
+      Storage, localStorage) is reachable from it, or from the worker it starts.
+      Python runs in that worker, since Pyodide gives Python full access to its
+      JavaScript realm.
+    -->
+    <script src="python-sandbox.js"></script>
+  </head>
+  <body></body>
+</html>

@@ -7,6 +7,7 @@ import type { Git } from '@/lib/git';
 import type { Skill } from '@/lib/skills';
 import { parseProviderModel } from '@/lib/parseProviderModel';
 
+import { containWrites } from '@/lib/containedFS';
 import type { Tool } from './Tool';
 import { ReadTool } from './ReadTool';
 import { WriteTool } from './WriteTool';
@@ -121,7 +122,9 @@ export interface WorkerToolsEnv {
  * settings, MCP) are the page's.
  */
 export function createWorkerTools(env: WorkerToolsEnv): Record<string, Tool<unknown>> {
-  const { fs, git, projectId, cwd, projectsPath, tmpPath, corsProxy, user, signer, onFileChanged, onCommit } = env;
+  const { git, projectId, cwd, projectsPath, tmpPath, corsProxy, user, signer, onFileChanged, onCommit } = env;
+  // Projects are untrusted: no write of the assistant's goes through a link out of where it's aimed.
+  const fs = containWrites(env.fs, { projectRoot: cwd, projectsPath, tmpPath });
 
   const tools: Record<string, Tool<unknown>> = {
     read: new ReadTool(fs, cwd, { projectsPath }),

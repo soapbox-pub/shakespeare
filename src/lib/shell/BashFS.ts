@@ -10,6 +10,7 @@ import type {
 } from 'just-bash/browser';
 import type { JSRuntimeFS } from '../JSRuntime';
 import { isWriteAllowed } from '../security';
+import { WriteEscapeError } from '../containedFS';
 
 type ReadFileOptions = Exclude<Parameters<IFileSystem['readFile']>[1], BufferEncoding | undefined>;
 type WriteFileOptions = Exclude<Parameters<IFileSystem['writeFile']>[2], BufferEncoding | undefined>;
@@ -26,7 +27,9 @@ const BIN_DIRS = new Set(['/bin', '/usr/bin']);
  * just-bash filesystem backed by Shakespeare's VFS.
  *
  * Reads may go anywhere; anything that modifies the filesystem is limited to
- * the project, other projects, and /tmp (see isWriteAllowed). Errors use
+ * the project, other projects, and /tmp (see isWriteAllowed), and never
+ * through a symbolic link out of them where `fs` is a ContainedFS, as the
+ * assistant's is. Errors use
  * Node's `CODE: message, op 'path'` form, which just-bash's commands parse.
  *
  * /dev/null and friends, and /bin and /usr/bin (listing the shell's
@@ -315,6 +318,10 @@ function fsError(code: string, message: string, op: string, path: string): Error
 }
 
 function normalizeError(error: unknown, op: string, path: string): Error {
+  if (error instanceof WriteEscapeError) {
+    const reason = error.root ? `a symbolic link leads out of ${error.root}` : 'writes are only allowed in the project and /tmp';
+    return fsError('EACCES', `permission denied (${reason})`, op, path);
+  }
   const code = (error as { code?: unknown })?.code;
   const message = error instanceof Error ? error.message : String(error);
   const found = typeof code === 'string' ? code : /^(E[A-Z]+)\b/.exec(message)?.[1];

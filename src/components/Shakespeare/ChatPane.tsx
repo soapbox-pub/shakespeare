@@ -26,6 +26,7 @@ import { ConfigureImageGenerationTool } from '@/lib/tools/ConfigureImageGenerati
 import { WebFetchTool } from '@/lib/tools/WebFetchTool';
 import { createMCPTools } from '@/lib/tools/MCPTool';
 import { createWorkerTools, inToolOrder, resolveImageGeneration } from '@/lib/tools/workerTools';
+import { containWrites } from '@/lib/containedFS';
 import { ProjectPreviewConsoleError } from '@/lib/consoleMessages';
 import { toolToOpenAI } from '@/lib/tools/openai-adapter';
 import { Tool } from '@/lib/tools/Tool';
@@ -207,7 +208,7 @@ export const ChatPane = forwardRef<ChatPaneRef, ChatPaneProps>(({
 
     // Tools that need this page
     tools.read_console_messages = new ReadConsoleMessagesTool();
-    tools.preview = new PreviewTool(fs, cwd, projectId, config.previewDomain, tmpPath);
+    tools.preview = new PreviewTool(containWrites(fs, { projectRoot: cwd, projectsPath, tmpPath }), cwd, projectId, config.previewDomain, tmpPath);
     tools.webfetch = new WebFetchTool({ corsProxy: config.corsProxy });
 
     // If imageModel is not configured, provide tools to help configure it

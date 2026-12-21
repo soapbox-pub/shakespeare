@@ -1,5 +1,13 @@
 # Changelog
 
+## [9.23.3] - 2026-12-20
+
+### Changed
+- Your API keys, Git logins and deploy settings are now kept in your browser's own storage, apart from your project files, so nothing in a project can reach them. They move over on their own the first time you open this version
+
+### Fixed
+- Security: Shakespeare's edits, deploys and duplicated projects stay inside the project, even when a project contains links that point elsewhere
+
 ## [9.23.2] - 2026-12-20
 
 ### Fixed

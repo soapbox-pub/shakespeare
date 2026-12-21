@@ -25,7 +25,6 @@ export function SystemSettings() {
   const [previewDomainInput, setPreviewDomainInput] = useState(config.previewDomain);
   const [showcaseCuratorInput, setShowcaseCuratorInput] = useState(config.showcaseCurator);
   const [fsPathProjectsInput, setFsPathProjectsInput] = useState(config.fsPathProjects);
-  const [fsPathConfigInput, setFsPathConfigInput] = useState(config.fsPathConfig);
   const [fsPathTmpInput, setFsPathTmpInput] = useState(config.fsPathTmp);
   const [fsPathPluginsInput, setFsPathPluginsInput] = useState(config.fsPathPlugins);
   const [fsPathTemplatesInput, setFsPathTemplatesInput] = useState(config.fsPathTemplates);
@@ -43,7 +42,6 @@ export function SystemSettings() {
     showcaseEnabled: config.showcaseEnabled !== defaultConfig.showcaseEnabled,
     showcaseCurator: config.showcaseCurator !== defaultConfig.showcaseCurator,
     fsPathProjects: config.fsPathProjects !== defaultConfig.fsPathProjects,
-    fsPathConfig: config.fsPathConfig !== defaultConfig.fsPathConfig,
     fsPathTmp: config.fsPathTmp !== defaultConfig.fsPathTmp,
     fsPathPlugins: config.fsPathPlugins !== defaultConfig.fsPathPlugins,
     fsPathTemplates: config.fsPathTemplates !== defaultConfig.fsPathTemplates,
@@ -119,15 +117,6 @@ export function SystemSettings() {
     setFsPathProjectsInput(defaultValue);
     updateConfig((current) => {
       const { fsPathProjects, ...rest } = current;
-      return rest;
-    });
-  };
-
-  const restoreFsPathConfig = () => {
-    const defaultValue = defaultConfig.fsPathConfig;
-    setFsPathConfigInput(defaultValue);
-    updateConfig((current) => {
-      const { fsPathConfig, ...rest } = current;
       return rest;
     });
   };
@@ -884,7 +873,7 @@ export function SystemSettings() {
             <div className="flex items-center gap-2">
               <FolderTree className="h-4 w-4 text-muted-foreground" />
               <h4 className="text-sm font-medium">{t('filesystemPaths')}</h4>
-              {(isModified.fsPathProjects || isModified.fsPathConfig || isModified.fsPathTmp || isModified.fsPathPlugins || isModified.fsPathTemplates) && (
+              {(isModified.fsPathProjects || isModified.fsPathTmp || isModified.fsPathPlugins || isModified.fsPathTemplates) && (
                 <div className="h-2 w-2 rounded-full bg-yellow-500" title={t('modified')} />
               )}
             </div>
@@ -921,44 +910,6 @@ export function SystemSettings() {
                       variant="outline"
                       size="icon"
                       onClick={restoreFsPathProjects}
-                      title={t('restoreToDefault')}
-                    >
-                      <RotateCcw className="h-4 w-4" />
-                    </Button>
-                  )}
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <Label htmlFor="fs-path-config" className="text-sm font-medium">
-                    {t('configDirectory')}
-                  </Label>
-                  {isModified.fsPathConfig && (
-                    <div className="h-2 w-2 rounded-full bg-yellow-500" title={t('modified')} />
-                  )}
-                </div>
-                <div className="flex gap-2">
-                  <Input
-                    id="fs-path-config"
-                    type="text"
-                    placeholder="/config"
-                    value={fsPathConfigInput}
-                    onChange={(e) => {
-                      const value = e.target.value;
-                      setFsPathConfigInput(value);
-                      updateConfig((current) => ({
-                        ...current,
-                        fsPathConfig: value,
-                      }));
-                    }}
-                    className="flex-1"
-                  />
-                  {isModified.fsPathConfig && (
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      onClick={restoreFsPathConfig}
                       title={t('restoreToDefault')}
                     >
                       <RotateCcw className="h-4 w-4" />

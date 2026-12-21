@@ -54,8 +54,6 @@ export interface AppConfig {
   showcaseCurator: string;
   /** VFS path for projects directory */
   fsPathProjects: string;
-  /** VFS path for config directory */
-  fsPathConfig: string;
   /** VFS path for temporary files directory */
   fsPathTmp: string;
   /** VFS path for plugins directory */

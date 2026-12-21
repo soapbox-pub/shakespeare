@@ -1,9 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { ReactNode, useState, useEffect } from 'react';
+import { ReactNode } from 'react';
 import { AISettingsContext, type AISettings, type AIProvider, type MCPServer, type AISettingsContextType } from '@/contexts/AISettingsContext';
-import { useFS } from '@/hooks/useFS';
-import { useFSPaths } from '@/hooks/useFSPaths';
-import { readAISettings, writeAISettings } from '@/lib/configUtils';
+import { useStoredSettings } from '@/hooks/useStoredSettings';
 
 interface AISettingsProviderProps {
   children: ReactNode;
@@ -17,42 +15,15 @@ const DEFAULT_SETTINGS: AISettings = {
 
 export function AISettingsProvider({ children }: AISettingsProviderProps) {
   const queryClient = useQueryClient();
-  const { fs } = useFS();
-  const { configPath } = useFSPaths();
-  const [settings, setSettings] = useState<AISettings>(DEFAULT_SETTINGS);
-  const [isInitialized, setIsInitialized] = useState(false);
-
-  // Initialize settings from VFS on mount
-  useEffect(() => {
-    const initializeSettings = async () => {
-      try {
-        const settings = await readAISettings(fs, configPath);
-        setSettings(settings);
-      } catch (error) {
-        console.error('Failed to initialize AI settings:', error);
-        setSettings(DEFAULT_SETTINGS);
-      } finally {
-        setIsInitialized(true);
-      }
-    };
-
-    initializeSettings();
-  }, [fs, configPath]);
-
-  // Save settings to VFS whenever they change (but not during initialization)
-  useEffect(() => {
-    if (!isInitialized) return;
-
-    const saveSettings = async () => {
-      try {
-        await writeAISettings(fs, settings, configPath);
-      } catch (error) {
-        console.error('Failed to save AI settings:', error);
-      }
-    };
-
-    saveSettings();
-  }, [fs, settings, isInitialized, configPath]);
+  const [settings, setSettings, isInitialized] = useStoredSettings(
+    'ai',
+    DEFAULT_SETTINGS,
+    () => {
+      // Another tab changed them, maybe the providers.
+      queryClient.invalidateQueries({ queryKey: ['provider-models'] });
+      queryClient.invalidateQueries({ queryKey: ['ai-credits'] });
+    },
+  );
 
   const updateSettings = (newSettings: Partial<AISettings>) => {
     setSettings(prev => ({ ...prev, ...newSettings }));

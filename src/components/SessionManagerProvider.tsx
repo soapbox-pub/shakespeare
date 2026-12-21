@@ -46,7 +46,7 @@ export function SessionManagerProvider({ children }: SessionManagerProviderProps
   const userRef = useRef(user);
   const metadataRef = useRef(metadata);
   const loginRef = useRef(logins[0]);
-  const gitCredentialsRef = useRef(gitSettings.credentials);
+  const gitSettingsRef = useRef(gitSettings);
 
   // Update refs when values change
   useEffect(() => {
@@ -57,12 +57,12 @@ export function SessionManagerProvider({ children }: SessionManagerProviderProps
     userRef.current = user;
     metadataRef.current = metadata;
     loginRef.current = logins[0];
-    gitCredentialsRef.current = gitSettings.credentials;
+    gitSettingsRef.current = gitSettings;
 
     // An assistant in the service worker needs the latest settings for the work it's doing
     const current = sessionManager.current?.current;
     if (current instanceof RemoteSessionManager) current.updateContext();
-  }, [config, defaultConfig, settings, models, user, metadata, logins, gitSettings.credentials]);
+  }, [config, defaultConfig, settings, models, user, metadata, logins, gitSettings]);
 
   // Initialize SessionManager only once
   if (!sessionManager.current) {
@@ -95,7 +95,7 @@ export function SessionManagerProvider({ children }: SessionManagerProviderProps
         })),
         login: login && { type: login.type, pubkey: login.pubkey, data: login.data },
         metadata: metadataRef.current,
-        gitCredentials: gitCredentialsRef.current,
+        gitSettings: gitSettingsRef.current,
         imageGeneration: resolveImageGeneration(settingsRef.current, modelsRef.current),
       };
     };

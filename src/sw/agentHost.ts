@@ -15,6 +15,7 @@ import type OpenAI from 'openai';
 
 import { LightningFSAdapter } from '@/lib/LightningFSAdapter';
 import { Git } from '@/lib/git';
+import { writeGitSettings } from '@/lib/configUtils';
 import { getAllSkills } from '@/lib/skills';
 import { SessionManager, SESSION_EVENTS, snapshotSession, type AIMessage, type UserMessageContent } from '@/lib/SessionManager';
 import { buildProject } from '@/lib/build';
@@ -57,6 +58,15 @@ function supportsTasks(): boolean {
 // ---------------------------------------------------------------------------
 
 let context: AgentContext | undefined;
+
+/**
+ * Take the page's latest state. The Git settings go where `readGitSettings` finds them (memory,
+ * here, as a service worker has no localStorage), for the commit identity of `git` and the tools.
+ */
+function setContext(next: AgentContext): void {
+  context = next;
+  if (next.gitSettings) writeGitSettings(next.gitSettings);
+}
 
 function requireContext(): AgentContext {
   if (!context) throw new Error('No settings from a page yet');
@@ -172,7 +182,7 @@ const manager = new SessionManager(
 );
 
 function makeGit(): Git {
-  const { config, gitCredentials } = requireContext();
+  const { config, gitSettings } = requireContext();
   const urls = <T extends { url: string }>(relays: T[]) => relays.flatMap((relay) => {
     try {
       return [{ ...relay, url: new URL(relay.url) }];
@@ -187,7 +197,7 @@ function makeGit(): Git {
     gitProxyOrigins: config.gitProxyOrigins,
     relayList: urls(config.relayMetadata.relays),
     graspList: urls(config.graspMetadata.relays),
-    credentials: gitCredentials,
+    credentials: gitSettings.credentials,
     signer: currentUser()?.signer,
   });
 }
@@ -549,11 +559,11 @@ sw.addEventListener('message', (event: SWMessageEvent) => {
       return;
 
     case 'agent:context':
-      context = message.context;
+      setContext(message.context);
       return;
 
     case 'agent:call': {
-      context = message.context;
+      setContext(message.context);
       registerHost(source.id, message.toolProjects);
       // A turn can take a long time. Once its task is granted, Din keeps the worker running and lets
       // this event go; without one, Chromium would stop the worker past five minutes.

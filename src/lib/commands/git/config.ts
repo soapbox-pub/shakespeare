@@ -226,7 +226,7 @@ export class GitConfigCommand implements GitSubcommand {
   }
 
   private async settingsEntries(): Promise<ConfigEntry[]> {
-    const settings = await readGitSettings(this.fs);
+    const settings = readGitSettings();
     const entries: ConfigEntry[] = [];
     if (settings.name) entries.push({ name: 'user.name', value: settings.name, line: -1 });
     if (settings.email) entries.push({ name: 'user.email', value: settings.email, line: -1 });

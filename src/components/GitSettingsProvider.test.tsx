@@ -1,16 +1,13 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ReactNode } from 'react';
 import { GitSettingsProvider } from './GitSettingsProvider';
 import { useGitSettings } from '@/hooks/useGitSettings';
 import type { GitCredential } from '@/contexts/GitSettingsContext';
-import { TestApp } from '@/test/TestApp';
+import { HostFS } from '@/test/HostFS';
+import { FSProvider } from '@/components/FSProvider';
+import { SETTINGS_STORAGE_KEYS } from '@/lib/configUtils';
 
-// Mock the config utils
-vi.mock('@/lib/configUtils', () => ({
-  readGitSettings: vi.fn(),
-  writeGitSettings: vi.fn(),
-}));
 
 // Test component that uses the hook
 function TestComponent() {
@@ -63,26 +60,26 @@ function TestComponent() {
   );
 }
 
+let fs: HostFS;
+
 function TestWrapper({ children }: { children: ReactNode }) {
   return (
-    <TestApp>
+    <FSProvider fs={fs}>
       <GitSettingsProvider>
         {children}
       </GitSettingsProvider>
-    </TestApp>
+    </FSProvider>
   );
 }
 
 describe('GitSettingsProvider', () => {
-  beforeEach(async () => {
-    vi.clearAllMocks();
+  beforeEach(() => {
     localStorage.clear();
+    fs = new HostFS();
+  });
 
-    // Mock the read function to return default settings
-    const { readGitSettings } = await import('@/lib/configUtils');
-    vi.mocked(readGitSettings).mockResolvedValue({
-      credentials: [],
-    });
+  afterEach(() => {
+    fs.dispose();
   });
 
   it('provides initial empty state', async () => {
@@ -158,54 +155,34 @@ describe('GitSettingsProvider', () => {
     expect(screen.getByTestId('count')).toHaveTextContent('0');
   });
 
-  it('persists settings to VFS', async () => {
-    const { writeGitSettings } = await import('@/lib/configUtils');
-
+  it('persists settings to localStorage', async () => {
     render(
       <TestWrapper>
         <TestComponent />
       </TestWrapper>
     );
 
+    // Ready once the settings are stored (as defaults, there being no old file to move).
     await waitFor(() => {
-      expect(screen.getByTestId('configured')).toHaveTextContent('not-configured');
+      expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.git)).not.toBeNull();
     });
 
     fireEvent.click(screen.getByText('Add GitHub'));
 
-    // Check that settings were saved to VFS
     await waitFor(() => {
-      expect(writeGitSettings).toHaveBeenCalledWith(
-        expect.anything(), // fs instance
+      const stored = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEYS.git) ?? '{}');
+      expect(stored.credentials).toEqual([
         expect.objectContaining({
-          credentials: expect.arrayContaining([
-            expect.objectContaining({
-              origin: 'https://github.com',
-              username: 'git',
-              password: 'test-token',
-            })
-          ])
+          origin: 'https://github.com',
+          username: 'git',
+          password: 'test-token',
         }),
-        '/config' // configPath
-      );
+      ]);
     });
   });
 
-  it('loads settings from VFS', async () => {
-    const settings = {
-      credentials: [
-        {
-          id: crypto.randomUUID(),
-          name: 'GitLab',
-          origin: 'https://gitlab.com',
-          username: 'git',
-          password: 'gitlab-token',
-        },
-      ],
-    };
-
-    const { readGitSettings } = await import('@/lib/configUtils');
-    vi.mocked(readGitSettings).mockResolvedValue(settings);
+  it('loads settings from localStorage', async () => {
+    localStorage.setItem(SETTINGS_STORAGE_KEYS.git, JSON.stringify(settings));
 
     render(
       <TestWrapper>
@@ -219,5 +196,53 @@ describe('GitSettingsProvider', () => {
     });
   });
 
+  it('picks up changes made in another tab', async () => {
+    render(
+      <TestWrapper>
+        <TestComponent />
+      </TestWrapper>
+    );
 
+    await waitFor(() => {
+      expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.git)).not.toBeNull();
+    });
+
+    const value = JSON.stringify(settings);
+    localStorage.setItem(SETTINGS_STORAGE_KEYS.git, value);
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: SETTINGS_STORAGE_KEYS.git, newValue: value }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('count')).toHaveTextContent('1');
+    });
+  });
+
+  it('moves an old git.json out of the VFS', async () => {
+    await fs.seed({ '/config/git.json': JSON.stringify(settings) });
+
+    render(
+      <TestWrapper>
+        <TestComponent />
+      </TestWrapper>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('count')).toHaveTextContent('1');
+    });
+    await expect(fs.lstat('/config')).rejects.toThrow();
+    expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEYS.git)!).credentials[0].password).toBe('gitlab-token');
+  });
 });
+
+const settings = {
+  credentials: [
+    {
+      id: '2b0c6f7e-1111-4222-8333-944455556666',
+      name: 'GitLab',
+      origin: 'https://gitlab.com',
+      username: 'git',
+      password: 'gitlab-token',
+    },
+  ],
+};

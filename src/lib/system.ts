@@ -143,9 +143,6 @@ Shakespeare operates on a browser-based virtual filesystem (VFS) that persists a
 │   ├── {projectId2}/               # Another project
 │   │   └── ...
 │   └── ...                         # More projects
-├── config/                         # Configuration files
-│   ├── ai.json                     # AI provider settings and API keys
-│   └── git.json                    # Git credentials and repository settings
 └── tmp/                            # Temporary files and scratch space
     └── ...                         # Various temporary files and directories
 \`\`\`

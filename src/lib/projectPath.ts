@@ -6,11 +6,11 @@ import type { JSRuntimeFS } from './JSRuntime';
  * Keeping reads inside a project.
  *
  * Projects are untrusted (anyone can share a repository to clone), but live in
- * the same filesystem as Shakespeare's settings and credentials (/config). The
- * build and the preview read project files on their own, and what they read
- * can end up in the preview, which runs the project's code. So every path they
- * read must stay inside the project: no absolute paths or `../` leading out of
- * it, and no symbolic links pointing out of it.
+ * the same filesystem as every other project. The build and the preview read
+ * project files on their own, and what they read can end up in the preview,
+ * which runs the project's code. So every path they read must stay inside the
+ * project: no absolute paths or `../` leading out of it, and no symbolic links
+ * pointing out of it.
  */
 
 /** Most symbolic links followed while resolving one path, as Linux's ELOOP. */

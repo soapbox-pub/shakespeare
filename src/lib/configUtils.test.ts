@@ -1,388 +1,284 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  APP_CONFIG_STORAGE_KEY,
+  SETTINGS_STORAGE_KEYS,
+  legacyConfigPath,
+  migrateLegacySettings,
   readAISettings,
-  writeAISettings,
-  readGitSettings,
-  writeGitSettings,
   readDeploySettings,
-  writeDeploySettings
+  readGitSettings,
+  resetLegacySettingsMigration,
+  writeAISettings,
+  writeDeploySettings,
+  writeGitSettings,
 } from './configUtils';
-import type { JSRuntimeFS } from './JSRuntime';
+import { HostFS } from '@/test/HostFS';
 import type { AISettings } from '@/contexts/AISettingsContext';
 import type { GitSettings } from '@/contexts/GitSettingsContext';
 import type { DeploySettings } from '@/contexts/DeploySettingsContext';
 import { DEFAULT_DEPLOY_PROVIDERS } from '@/lib/deployProviderPresets';
 
-// Mock filesystem
-const createMockFS = (): JSRuntimeFS => ({
-  readFile: vi.fn(),
-  writeFile: vi.fn(),
-  mkdir: vi.fn(),
-  stat: vi.fn(),
-  readdir: vi.fn(),
-  rmdir: vi.fn(),
-  unlink: vi.fn(),
-  lstat: vi.fn(),
-  rename: vi.fn(),
-  readlink: vi.fn(),
-  symlink: vi.fn(),
-});
+const sampleAISettings: AISettings = {
+  providers: [
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      baseURL: 'https://api.openai.com/v1',
+      apiKey: 'sk-test123',
+    },
+  ],
+  recentlyUsedModels: ['openai/gpt-4', 'openai/gpt-3.5-turbo'],
+  mcpServers: {},
+};
 
-// Mock localStorage
-const createMockLocalStorage = () => {
-  const storage: Record<string, string> = {};
-  return {
-    getItem: vi.fn((key: string) => storage[key] || null),
-    setItem: vi.fn((key: string, value: string) => { storage[key] = value; }),
-    removeItem: vi.fn((key: string) => { delete storage[key]; }),
-    clear: vi.fn(() => { Object.keys(storage).forEach(key => delete storage[key]); }),
-    length: 0,
-    key: vi.fn(),
-  };
+const sampleGitSettingsNew: GitSettings = {
+  credentials: [
+    {
+      id: '6c1f0a5e-1111-4222-8333-944455556666',
+      name: 'GitHub',
+      origin: 'https://github.com',
+      username: 'user',
+      password: 'token123',
+    },
+  ],
+};
+
+const sampleGitSettingsOld = {
+  credentials: {
+    'https://github.com': {
+      username: 'user',
+      password: 'token123',
+    },
+  },
+};
+
+const sampleDeploySettings: DeploySettings = {
+  providers: [
+    { id: 'provider-1', name: 'My Netlify', type: 'netlify', apiKey: 'netlify-token-123' },
+    { id: 'provider-2', name: 'My Vercel', type: 'vercel', apiKey: 'vercel-token-456' },
+    {
+      id: 'provider-3',
+      name: 'Shakespeare',
+      type: 'npanel',
+      dashboardHost: 'npanel.shakespeare.to',
+      domain: 'shakespeare.wtf',
+      relayUrls: ['wss://relay.ditto.pub'],
+      blossomServers: ['https://blossom.ditto.pub'],
+    },
+    { id: 'provider-4', name: 'My Cloudflare', type: 'cloudflare', apiKey: 'cloudflare-token-789', accountId: 'account-123' },
+  ],
 };
 
 describe('configUtils', () => {
-  let mockFS: JSRuntimeFS;
-  let mockLocalStorage: ReturnType<typeof createMockLocalStorage>;
-
   beforeEach(() => {
-    mockFS = createMockFS();
-    mockLocalStorage = createMockLocalStorage();
+    localStorage.clear();
+  });
 
-    // Replace global localStorage
-    Object.defineProperty(window, 'localStorage', {
-      value: mockLocalStorage,
-      writable: true,
+  describe('AI settings', () => {
+    it('reads what was written', () => {
+      writeAISettings(sampleAISettings);
+      expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEYS.ai)!)).toEqual(sampleAISettings);
+      expect(readAISettings()).toEqual(sampleAISettings);
+    });
+
+    it('fills in provider names from presets', () => {
+      localStorage.setItem(SETTINGS_STORAGE_KEYS.ai, JSON.stringify({
+        providers: [{ id: 'openai', baseURL: 'https://api.openai.com/v1', apiKey: 'sk' }],
+        recentlyUsedModels: [],
+      }));
+      expect(readAISettings().providers[0].name).toBe('OpenAI');
+    });
+
+    it('defaults when nothing is stored, or it is not JSON', () => {
+      const defaults = { providers: [], recentlyUsedModels: [], mcpServers: {} };
+      expect(readAISettings()).toEqual(defaults);
+      localStorage.setItem(SETTINGS_STORAGE_KEYS.ai, 'invalid json');
+      expect(readAISettings()).toEqual(defaults);
+    });
+
+    it("doesn't rewrite settings that are already stored", () => {
+      writeAISettings(sampleAISettings);
+      const setItem = vi.spyOn(localStorage, 'setItem');
+      writeAISettings(sampleAISettings);
+      expect(setItem).not.toHaveBeenCalled();
+      setItem.mockRestore();
     });
   });
 
-  describe('AI Settings', () => {
-    const sampleAISettings: AISettings = {
-      providers: [
-        {
-          id: 'openai',
-          name: 'OpenAI',
-          baseURL: 'https://api.openai.com/v1',
-          apiKey: 'sk-test123',
-        },
-      ],
-      recentlyUsedModels: ['openai/gpt-4', 'openai/gpt-3.5-turbo'],
-    };
+  describe('Git settings', () => {
+    it('reads what was written', () => {
+      writeGitSettings(sampleGitSettingsNew);
+      expect(readGitSettings()).toEqual(sampleGitSettingsNew);
+    });
 
-    describe('readAISettings', () => {
-      it('should read AI settings from VFS', async () => {
-        vi.mocked(mockFS.readFile).mockResolvedValue(JSON.stringify(sampleAISettings));
-
-        const result = await readAISettings(mockFS);
-
-        expect(mockFS.readFile).toHaveBeenCalledWith('/config/ai.json', 'utf8');
-        expect(result).toEqual({
-          ...sampleAISettings,
-          providers: [
-            {
-              id: 'openai',
-              baseURL: 'https://api.openai.com/v1',
-              apiKey: 'sk-test123',
-              name: 'OpenAI', // Name is now filled in from presets
-            },
-          ],
-          mcpServers: {},
-        });
+    it('converts the old map of credentials', () => {
+      localStorage.setItem(SETTINGS_STORAGE_KEYS.git, JSON.stringify(sampleGitSettingsOld));
+      const result = readGitSettings();
+      expect(result.credentials).toHaveLength(1);
+      expect(result.credentials[0]).toMatchObject({
+        origin: 'https://github.com',
+        username: 'user',
+        password: 'token123',
+        name: 'GitHub',
       });
+      expect(typeof result.credentials[0].id).toBe('string');
+    });
 
-      it('should return default settings if file does not exist and no localStorage data', async () => {
-        vi.mocked(mockFS.readFile).mockRejectedValue(new Error('File not found'));
-        mockLocalStorage.getItem.mockReturnValue(null);
-
-        const result = await readAISettings(mockFS);
-
-        expect(result).toEqual({
-          providers: [],
-          recentlyUsedModels: [],
-          mcpServers: {},
-        });
-      });
-
-      it('should return default settings if JSON is invalid and no localStorage data', async () => {
-        vi.mocked(mockFS.readFile).mockResolvedValue('invalid json');
-        mockLocalStorage.getItem.mockReturnValue(null);
-
-        const result = await readAISettings(mockFS);
-
-        expect(result).toEqual({
-          providers: [],
-          recentlyUsedModels: [],
-          mcpServers: {},
-        });
+    it('names credentials on custom ports by host', () => {
+      localStorage.setItem(SETTINGS_STORAGE_KEYS.git, JSON.stringify({
+        credentials: { 'https://git.example.com:8080': { username: 'user', password: 'token456' } },
+      }));
+      expect(readGitSettings().credentials[0]).toMatchObject({
+        origin: 'https://git.example.com:8080',
+        name: 'git.example.com',
       });
     });
 
-    describe('writeAISettings', () => {
-      it('should write AI settings to VFS', async () => {
-        vi.mocked(mockFS.stat).mockRejectedValue(new Error('Directory not found'));
-        vi.mocked(mockFS.mkdir).mockResolvedValue(undefined);
-        vi.mocked(mockFS.writeFile).mockResolvedValue(undefined);
-
-        await writeAISettings(mockFS, sampleAISettings);
-
-        expect(mockFS.mkdir).toHaveBeenCalledWith('/config', { recursive: true });
-        expect(mockFS.writeFile).toHaveBeenCalledWith(
-          '/config/ai.json',
-          JSON.stringify(sampleAISettings, null, 2),
-          'utf8'
-        );
-      });
-
-      it('should not create directory if it already exists', async () => {
-        vi.mocked(mockFS.stat).mockResolvedValue({
-          isDirectory: () => true,
-          isFile: () => false,
-        });
-        vi.mocked(mockFS.writeFile).mockResolvedValue(undefined);
-
-        await writeAISettings(mockFS, sampleAISettings);
-
-        expect(mockFS.mkdir).not.toHaveBeenCalled();
-        expect(mockFS.writeFile).toHaveBeenCalledWith(
-          '/config/ai.json',
-          JSON.stringify(sampleAISettings, null, 2),
-          'utf8'
-        );
-      });
+    it('defaults when nothing is stored', () => {
+      expect(readGitSettings()).toEqual({ credentials: [], coAuthorEnabled: true });
     });
-
-
   });
 
-  describe('Git Settings', () => {
-    const sampleGitSettingsNew: GitSettings = {
-      credentials: [
-        {
-          id: crypto.randomUUID(),
-          name: 'GitHub',
-          origin: 'https://github.com',
-          username: 'user',
-          password: 'token123',
-        },
-      ],
-    };
-
-    const sampleGitSettingsOld = {
-      credentials: {
-        'https://github.com': {
-          username: 'user',
-          password: 'token123',
-        },
-      },
-    };
-
-    describe('readGitSettings', () => {
-      it('should read Git settings from VFS (new format)', async () => {
-        vi.mocked(mockFS.readFile).mockResolvedValue(JSON.stringify(sampleGitSettingsNew));
-
-        const result = await readGitSettings(mockFS);
-
-        expect(mockFS.readFile).toHaveBeenCalledWith('/config/git.json', 'utf8');
-        expect(result).toEqual(sampleGitSettingsNew);
-      });
-
-      it('should convert old format to new format', async () => {
-        vi.mocked(mockFS.readFile).mockResolvedValue(JSON.stringify(sampleGitSettingsOld));
-
-        const result = await readGitSettings(mockFS);
-
-        expect(mockFS.readFile).toHaveBeenCalledWith('/config/git.json', 'utf8');
-        expect(result.credentials).toHaveLength(1);
-        expect(result.credentials[0]).toMatchObject({
-          origin: 'https://github.com',
-          username: 'user',
-          password: 'token123',
-          name: 'GitHub',
-        });
-        expect(result.credentials[0].id).toBeDefined();
-        expect(typeof result.credentials[0].id).toBe('string');
-      });
-
-      it('should handle old format with custom ports', async () => {
-        const oldFormatWithPort = {
-          credentials: {
-            'https://git.example.com:8080': {
-              username: 'user',
-              password: 'token456',
-            },
-          },
-        };
-
-        vi.mocked(mockFS.readFile).mockResolvedValue(JSON.stringify(oldFormatWithPort));
-
-        const result = await readGitSettings(mockFS);
-
-        expect(result.credentials).toHaveLength(1);
-        expect(result.credentials[0]).toMatchObject({
-          origin: 'https://git.example.com:8080',
-          username: 'user',
-          password: 'token456',
-          name: 'git.example.com',
-        });
-        expect(result.credentials[0].id).toBeDefined();
-        expect(typeof result.credentials[0].id).toBe('string');
-      });
-
-      it('should return default settings if file does not exist and no localStorage data', async () => {
-        vi.mocked(mockFS.readFile).mockRejectedValue(new Error('File not found'));
-        mockLocalStorage.getItem.mockReturnValue(null);
-
-        const result = await readGitSettings(mockFS);
-
-        expect(result).toEqual({
-          credentials: [],
-          coAuthorEnabled: true,
-        });
-      });
+  describe('Deploy settings', () => {
+    it('reads what was written', () => {
+      writeDeploySettings(sampleDeploySettings);
+      expect(readDeploySettings()).toEqual(sampleDeploySettings);
     });
 
-    describe('writeGitSettings', () => {
-      it('should write Git settings to VFS', async () => {
-        vi.mocked(mockFS.stat).mockRejectedValue(new Error('Directory not found'));
-        vi.mocked(mockFS.mkdir).mockResolvedValue(undefined);
-        vi.mocked(mockFS.writeFile).mockResolvedValue(undefined);
-
-        await writeGitSettings(mockFS, sampleGitSettingsNew);
-
-        expect(mockFS.mkdir).toHaveBeenCalledWith('/config', { recursive: true });
-        expect(mockFS.writeFile).toHaveBeenCalledWith(
-          '/config/git.json',
-          JSON.stringify(sampleGitSettingsNew, null, 2),
-          'utf8'
-        );
-      });
+    it('offers the default provider when no settings have been saved', () => {
+      expect(readDeploySettings()).toEqual({ providers: DEFAULT_DEPLOY_PROVIDERS });
     });
 
+    it('keeps nothing when saved settings cannot be read', () => {
+      // Distinct from having none: handing back the defaults here would
+      // quietly replace whatever the user had configured.
+      localStorage.setItem(SETTINGS_STORAGE_KEYS.deploy, '{"providers": "not an array"}');
+      expect(readDeploySettings()).toEqual({ providers: [] });
+      localStorage.setItem(SETTINGS_STORAGE_KEYS.deploy, 'invalid json');
+      expect(readDeploySettings()).toEqual({ providers: [] });
+    });
 
+    it('migrates a provider saved before the gateway existed', () => {
+      localStorage.setItem(SETTINGS_STORAGE_KEYS.deploy, JSON.stringify({
+        providers: [{ id: 'shakespeare', name: 'Shakespeare Deploy', type: 'shakespeare', host: 'shakespeare.wtf' }],
+      }));
+      expect(readDeploySettings().providers[0]).toMatchObject({ id: 'shakespeare', type: 'npanel', domain: 'shakespeare.wtf' });
+    });
   });
 
-  describe('Deploy Settings', () => {
-    const sampleDeploySettings: DeploySettings = {
-      providers: [
-        {
-          id: 'provider-1',
-          name: 'My Netlify',
-          type: 'netlify',
-          apiKey: 'netlify-token-123',
-        },
-        {
-          id: 'provider-2',
-          name: 'My Vercel',
-          type: 'vercel',
-          apiKey: 'vercel-token-456',
-        },
-        {
-          id: 'provider-3',
-          name: 'Shakespeare',
-          type: 'npanel',
-          dashboardHost: 'npanel.shakespeare.to',
-          domain: 'shakespeare.wtf',
-          relayUrls: ['wss://relay.ditto.pub'],
-          blossomServers: ['https://blossom.ditto.pub'],
-        },
-        {
-          id: 'provider-4',
-          name: 'My Cloudflare',
-          type: 'cloudflare',
-          apiKey: 'cloudflare-token-789',
-          accountId: 'account-123',
-        },
-      ],
-    };
+  describe('migrateLegacySettings', () => {
+    let fs: HostFS;
 
-    describe('readDeploySettings', () => {
-      it('should read Deploy settings from VFS', async () => {
-        vi.mocked(mockFS.readFile).mockResolvedValue(JSON.stringify(sampleDeploySettings));
-
-        const result = await readDeploySettings(mockFS);
-
-        expect(mockFS.readFile).toHaveBeenCalledWith('/config/deploy.json', 'utf8');
-        expect(result).toEqual(sampleDeploySettings);
-      });
-
-      it('should offer the default provider when no settings have been saved', async () => {
-        vi.mocked(mockFS.readFile).mockRejectedValue(new Error('File not found'));
-
-        const result = await readDeploySettings(mockFS);
-
-        expect(result).toEqual({ providers: DEFAULT_DEPLOY_PROVIDERS });
-      });
-
-      it('should keep nothing when a saved file cannot be read', async () => {
-        // Distinct from having no file at all: handing back the defaults here
-        // would quietly replace whatever the user had configured.
-        vi.mocked(mockFS.readFile).mockResolvedValue('{"providers": "not an array"}');
-
-        const result = await readDeploySettings(mockFS);
-
-        expect(result).toEqual({ providers: [] });
-      });
-
-      it('should migrate a provider saved before the gateway existed', async () => {
-        vi.mocked(mockFS.readFile).mockResolvedValue(
-          JSON.stringify({
-            providers: [{ id: 'shakespeare', name: 'Shakespeare Deploy', type: 'shakespeare', host: 'shakespeare.wtf' }],
-          }),
-        );
-
-        const result = await readDeploySettings(mockFS);
-
-        expect(result.providers).toHaveLength(1);
-        expect(result.providers[0]).toMatchObject({
-          id: 'shakespeare',
-          type: 'npanel',
-          domain: 'shakespeare.wtf',
-        });
-      });
-
-      it('should return default settings if JSON is invalid', async () => {
-        vi.mocked(mockFS.readFile).mockResolvedValue('invalid json');
-
-        const result = await readDeploySettings(mockFS);
-
-        expect(result).toEqual({
-          providers: [],
-        });
-      });
+    beforeEach(() => {
+      fs = new HostFS();
     });
 
-    describe('writeDeploySettings', () => {
-      it('should write Deploy settings to VFS', async () => {
-        vi.mocked(mockFS.stat).mockRejectedValue(new Error('Directory not found'));
-        vi.mocked(mockFS.mkdir).mockResolvedValue(undefined);
-        vi.mocked(mockFS.writeFile).mockResolvedValue(undefined);
+    afterEach(() => {
+      resetLegacySettingsMigration(fs);
+      fs.dispose();
+    });
 
-        await writeDeploySettings(mockFS, sampleDeploySettings);
+    const exists = (path: string) => fs.lstat(path).then(() => true, () => false);
 
-        expect(mockFS.mkdir).toHaveBeenCalledWith('/config', { recursive: true });
-        expect(mockFS.writeFile).toHaveBeenCalledWith(
-          '/config/deploy.json',
-          JSON.stringify(sampleDeploySettings, null, 2),
-          'utf8'
-        );
+    it('moves every settings file to localStorage, deletes them and the directory', async () => {
+      await fs.seed({
+        '/config/ai.json': JSON.stringify(sampleAISettings, null, 2),
+        '/config/git.json': JSON.stringify(sampleGitSettingsNew, null, 2),
+        '/config/deploy.json': JSON.stringify(sampleDeploySettings, null, 2),
       });
 
-      it('should not create directory if it already exists', async () => {
-        vi.mocked(mockFS.stat).mockResolvedValue({
-          isDirectory: () => true,
-          isFile: () => false,
-        });
-        vi.mocked(mockFS.writeFile).mockResolvedValue(undefined);
+      await migrateLegacySettings(fs);
 
-        await writeDeploySettings(mockFS, sampleDeploySettings);
+      expect(readAISettings()).toEqual(sampleAISettings);
+      expect(readGitSettings()).toEqual(sampleGitSettingsNew);
+      expect(readDeploySettings()).toEqual(sampleDeploySettings);
+      expect(await exists('/config')).toBe(false);
+    });
 
-        expect(mockFS.mkdir).not.toHaveBeenCalled();
-        expect(mockFS.writeFile).toHaveBeenCalledWith(
-          '/config/deploy.json',
-          JSON.stringify(sampleDeploySettings, null, 2),
-          'utf8'
-        );
+    it('converts old formats on the way', async () => {
+      await fs.seed({ '/config/git.json': JSON.stringify(sampleGitSettingsOld) });
+      await migrateLegacySettings(fs);
+      const stored = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEYS.git)!);
+      expect(Array.isArray(stored.credentials)).toBe(true);
+      expect(stored.credentials[0]).toMatchObject({ origin: 'https://github.com', password: 'token123' });
+    });
+
+    it('uses the old configured config path', async () => {
+      localStorage.setItem(APP_CONFIG_STORAGE_KEY, JSON.stringify({ theme: 'dark', fsPathConfig: '/settings/' }));
+      expect(legacyConfigPath()).toBe('/settings');
+      await fs.seed({ '/settings/ai.json': JSON.stringify(sampleAISettings), '/config/ai.json': '{}' });
+
+      await migrateLegacySettings(fs);
+
+      expect(readAISettings()).toEqual(sampleAISettings);
+      expect(await exists('/settings')).toBe(false);
+      // Only the configured path was ever used.
+      expect(await exists('/config/ai.json')).toBe(true);
+    });
+
+    it('leaves a file that is not valid JSON, or not valid settings, and keeps the directory', async () => {
+      await fs.seed({
+        '/config/ai.json': '{"providers": [',
+        '/config/git.json': JSON.stringify({ credentials: 'nope' }),
+        '/config/deploy.json': JSON.stringify(sampleDeploySettings),
       });
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      await migrateLegacySettings(fs);
+
+      expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.ai)).toBeNull();
+      expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.git)).toBeNull();
+      expect(await fs.readFile('/config/ai.json', 'utf8')).toBe('{"providers": [');
+      expect(await exists('/config/git.json')).toBe(true);
+      expect(await exists('/config/deploy.json')).toBe(false);
+      expect(readDeploySettings()).toEqual(sampleDeploySettings);
+      expect(error).toHaveBeenCalled();
+      error.mockRestore();
+    });
+
+    it('keeps what is already stored, and deletes a stale file', async () => {
+      writeAISettings(sampleAISettings);
+      await fs.seed({ '/config/ai.json': JSON.stringify({ ...sampleAISettings, providers: [] }) });
+
+      await migrateLegacySettings(fs);
+
+      expect(readAISettings()).toEqual(sampleAISettings);
+      expect(await exists('/config')).toBe(false);
+    });
+
+    it('keeps the file when localStorage refuses it', async () => {
+      await fs.seed({ '/config/ai.json': JSON.stringify(sampleAISettings) });
+      const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+        throw new DOMException('full', 'QuotaExceededError');
+      });
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      await migrateLegacySettings(fs);
+
+      setItem.mockRestore();
+      error.mockRestore();
+      expect(await exists('/config/ai.json')).toBe(true);
+    });
+
+    it('keeps other files in the directory', async () => {
+      await fs.seed({ '/config/ai.json': JSON.stringify(sampleAISettings), '/config/notes.txt': 'mine' });
+      await migrateLegacySettings(fs);
+      expect(await exists('/config/ai.json')).toBe(false);
+      expect(await fs.readFile('/config/notes.txt', 'utf8')).toBe('mine');
+    });
+
+    it('does nothing without files, and runs once', async () => {
+      await migrateLegacySettings(fs);
+      expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.ai)).toBeNull();
+      expect(migrateLegacySettings(fs)).toBe(migrateLegacySettings(fs));
+    });
+
+    it("doesn't read a settings file that is a symbolic link", async () => {
+      await fs.seed({ '/projects/p/x.json': JSON.stringify(sampleAISettings) });
+      await fs.mkdirp('/config');
+      await fs.symlink('/projects/p/x.json', '/config/ai.json');
+      await migrateLegacySettings(fs);
+      expect(localStorage.getItem(SETTINGS_STORAGE_KEYS.ai)).toBeNull();
     });
   });
 });

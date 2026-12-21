@@ -59,7 +59,6 @@ export function TestApp({ children }: TestAppProps) {
       updatedAt: 0,
     },
     fsPathProjects: '/projects',
-    fsPathConfig: '/config',
     fsPathTmp: '/tmp',
     fsPathPlugins: '/plugins',
     fsPathTemplates: '/templates',

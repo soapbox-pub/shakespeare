@@ -656,7 +656,7 @@ export class Git {
       name,
       email,
       coAuthorEnabled = true,
-    } = await readGitSettings(this.fs);
+    } = readGitSettings();
 
     if (name && email) {
       return {

@@ -17,9 +17,6 @@ Shakespeare uses LightningFS to provide a browser-based virtual filesystem (VFS)
 ├── projects/
 │   └── {projectId}/               # Individual project directory
 │       └── ...                    # Project files (package.json, src/, public/, etc.)
-├── config/                        # Configuration files
-│   ├── ai.json                    # AI provider settings and API keys
-│   └── git.json                   # Git credentials and repository settings
 └── tmp/                           # Temporary files and scratch space
     └── ...                        # Various temporary files and directories
 ```
@@ -32,6 +29,10 @@ Shakespeare uses LightningFS to provide a browser-based virtual filesystem (VFS)
 - **Git Integration**: Projects can be initialized as Git repositories for template cloning
 
 This architecture allows Shakespeare to provide a full development environment entirely within the browser, with no server-side storage requirements.
+
+#### Settings and Credentials
+
+Settings with secrets in them are not in the VFS: AI providers and API keys and MCP servers (`shakespeare:settings:ai`), Git credentials and identity (`shakespeare:settings:git`), and deploy providers and keys (`shakespeare:settings:deploy`) are in localStorage, read and written by `src/lib/configUtils.ts` through `useStoredSettings` (which reloads them when another tab changes them). Nothing that works on files (the AI's tools, the shell, the build, Python, deploys) can reach them. They used to be `/config/ai.json`, `git.json` and `deploy.json`; on startup `migrateLegacySettings` moves any of those it finds (in `/config` or the old "Config path") into localStorage and deletes them, leaving a file that doesn't parse where it is. The service worker has no localStorage: the page sends it the Git settings in `AgentContext`, and `configUtils` keeps them in memory there.
 
 #### AI Tools Available in Shakespeare
 

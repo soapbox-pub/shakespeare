@@ -45,7 +45,7 @@ export async function aheadBehind(git: Git, dir: string, a: string, b: string): 
 
 /** The identity used for commits and tags: Shakespeare's Git settings, then the repository config. */
 export async function identity(git: Git, fs: JSRuntimeFS, dir: string): Promise<{ name: string; email: string }> {
-  const settings = await readGitSettings(fs);
+  const settings = readGitSettings();
   if (settings.name && settings.email) return { name: settings.name, email: settings.email };
   const name = await git.getConfig({ dir, path: 'user.name' }).catch(() => undefined);
   const email = await git.getConfig({ dir, path: 'user.email' }).catch(() => undefined);

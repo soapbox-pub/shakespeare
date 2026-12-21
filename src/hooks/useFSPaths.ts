@@ -11,8 +11,6 @@ export function useFSPaths() {
   return {
     /** Projects directory path (default: /projects) */
     projectsPath: config.fsPathProjects,
-    /** Config directory path (default: /config) */
-    configPath: config.fsPathConfig,
     /** Temporary files directory path (default: /tmp) */
     tmpPath: config.fsPathTmp,
     /** Plugins directory path (default: /plugins) */

@@ -83,7 +83,6 @@ const defaultConfig: AppConfig = {
   showcaseEnabled: true,
   showcaseCurator: "naddr1qvzqqqr4xqpzq7q6z5ns2hm5c8msyv83qwzxpxe52j8c4d4q5m92wsp9sflelkh9qqjrvdrxxajnqvny95mkyc33956xvwfk94sn2vek94sn2et9ve3kycfexfnryvty32j",
   fsPathProjects: "/projects",
-  fsPathConfig: "/config",
   fsPathTmp: "/tmp",
   fsPathPlugins: "/plugins",
   fsPathTemplates: "/templates",

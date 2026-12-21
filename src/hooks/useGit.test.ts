@@ -48,7 +48,6 @@ function createWrapper(corsProxy: string) {
       showcaseCurator: '',
       graspMetadata: { relays: [{ url: 'wss://git.shakespeare.diy/' }, { url: 'wss://relay.ngit.dev/' }], updatedAt: 0 },
       fsPathProjects: '/projects',
-      fsPathConfig: '/config',
       fsPathTmp: '/tmp',
       fsPathPlugins: '/plugins',
       fsPathTemplates: '/templates',

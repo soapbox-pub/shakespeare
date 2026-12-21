@@ -39,7 +39,6 @@ const testConfig: AppConfig = {
   showcaseCurator: '',
   graspMetadata: { relays: [{ url: 'wss://git.shakespeare.diy/' }, { url: 'wss://relay.ngit.dev/' }], updatedAt: 0 },
   fsPathProjects: '/projects',
-  fsPathConfig: '/config',
   fsPathTmp: '/tmp',
   fsPathPlugins: '/plugins',
   fsPathTemplates: '/templates',
@@ -462,9 +461,11 @@ describe('makeSystemPrompt', () => {
       const result = await makeSystemPrompt(baseOpts);
 
       expect(result).toContain('/projects/');
-      // The config/ and tmp/ paths are in a code block, so check for the exact format
-      expect(result).toContain('├── config/');
+      // The tmp/ path is in a code block, so check for the exact format
       expect(result).toContain('└── tmp/');
+      // Settings and credentials aren't files, so the prompt doesn't point at them
+      expect(result).not.toContain('config/');
+      expect(result).not.toContain('ai.json');
       expect(result).toContain('Project Isolation');
       expect(result).toContain('Persistent Storage');
     });

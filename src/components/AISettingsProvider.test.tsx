@@ -5,35 +5,12 @@ import React from 'react';
 import { useAISettings } from '@/hooks/useAISettings';
 import { TestApp } from '@/test/TestApp';
 
-// Mock localStorage
-const localStorageMock = {
-  getItem: vi.fn(),
-  setItem: vi.fn(),
-  removeItem: vi.fn(),
-  clear: vi.fn(),
-};
-
-Object.defineProperty(window, 'localStorage', {
-  value: localStorageMock,
-});
-
-// Mock the config utils
-vi.mock('@/lib/configUtils', () => ({
-  readAISettings: vi.fn(),
-  writeAISettings: vi.fn(),
-}));
+import { SETTINGS_STORAGE_KEYS } from '@/lib/configUtils';
 
 describe('AISettingsProvider', () => {
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.clearAllMocks();
-    localStorageMock.getItem.mockReturnValue(null);
-
-    // Mock the read function to return default settings
-    const { readAISettings } = await import('@/lib/configUtils');
-    vi.mocked(readAISettings).mockResolvedValue({
-      providers: [],
-      recentlyUsedModels: [],
-    });
+    localStorage.clear();
   });
 
   it('should initialize with empty recentlyUsedModels array', async () => {
@@ -133,8 +110,7 @@ describe('AISettingsProvider', () => {
       recentlyUsedModels: []
     };
 
-    const { readAISettings } = await import('@/lib/configUtils');
-    vi.mocked(readAISettings).mockResolvedValue(oldSettings);
+    localStorage.setItem(SETTINGS_STORAGE_KEYS.ai, JSON.stringify(oldSettings));
 
     const { result } = renderHook(() => useAISettings(), {
       wrapper: ({ children }) => <TestApp>{children}</TestApp>,

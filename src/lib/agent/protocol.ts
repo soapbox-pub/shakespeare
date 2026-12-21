@@ -14,7 +14,7 @@ import type { NostrMetadata } from '@nostrify/nostrify';
 
 import type { AISettings } from '@/contexts/AISettingsContext';
 import type { AppConfig } from '@/contexts/AppContext';
-import type { GitCredential } from '@/contexts/GitSettingsContext';
+import type { GitSettings } from '@/contexts/GitSettingsContext';
 import type { PythonOptions } from '@/lib/python';
 import type { TscOptions } from '@/lib/tsc';
 import type { ImageGeneration } from '@/lib/tools/workerTools';
@@ -24,7 +24,7 @@ import { EmptyMessageError } from '@/lib/errors/EmptyMessageError';
 import { MalformedToolCallError } from '@/lib/errors/MalformedToolCallError';
 
 /** Bumped whenever the messages change, so a page never talks to a worker from another version. */
-export const AGENT_PROTOCOL_VERSION = 2;
+export const AGENT_PROTOCOL_VERSION = 3;
 
 /** localStorage key: `on` runs the assistant in the worker even without Din's tasks (for testing), `off` never. */
 export const WORKER_AGENT_OVERRIDE_KEY = 'shakespeare:workerAgent';
@@ -48,7 +48,8 @@ export interface AgentContext {
    */
   login?: { type: string; pubkey: string; data?: unknown };
   metadata?: NostrMetadata;
-  gitCredentials: GitCredential[];
+  /** Git credentials and commit identity (the worker has no localStorage to read them from). */
+  gitSettings: GitSettings;
   imageGeneration?: ImageGeneration;
 }
 

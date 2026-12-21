@@ -54,7 +54,6 @@ const AppConfigSchema = z.object({
   showcaseEnabled: z.boolean(),
   showcaseCurator: z.string(),
   fsPathProjects: z.string().min(1),
-  fsPathConfig: z.string().min(1),
   fsPathTmp: z.string().min(1),
   fsPathPlugins: z.string().min(1),
   fsPathTemplates: z.string().min(1),

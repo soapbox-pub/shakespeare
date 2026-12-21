@@ -5,6 +5,7 @@ import { parse as parseJsonc } from 'jsonc-parser';
 import { join } from 'path-browserify';
 import { readBuildContext, createPlugins } from '../build';
 import { getEsbuild } from '../esbuild';
+import { listFilesInside, readFileInside, statInside } from '@/lib/projectPath';
 
 interface AssetManifest {
   [path: string]: { hash: string; size: number };
@@ -94,7 +95,7 @@ export class CloudflareAdapter implements DeployAdapter {
 
     // Step 1: Collect all files and build manifest
     const files = new Map<string, FileInfo>();
-    await this.collectFiles(distPath, '', files);
+    await this.collectFiles(projectPath, distPath, files);
 
     const manifest: AssetManifest = {};
     for (const [filePath, fileInfo] of files) {
@@ -321,7 +322,7 @@ export class CloudflareAdapter implements DeployAdapter {
       const configuredModule = wranglerConfig.main;
       
       try {
-        const workerExists = await this.fileExists(join(projectPath, configuredModule));
+        const workerExists = await this.fileExists(projectPath, join(projectPath, configuredModule));
         if (workerExists) {
           mainModuleName = configuredModule;
           workerScript = await this.bundleWorker(configuredModule, projectPath);
@@ -338,7 +339,7 @@ export class CloudflareAdapter implements DeployAdapter {
 
       for (const filename of defaultWorkerFiles) {
         try {
-          const workerExists = await this.fileExists(join(projectPath, filename));
+          const workerExists = await this.fileExists(projectPath, join(projectPath, filename));
           if (workerExists) {
             mainModuleName = filename;
             workerScript = await this.bundleWorker(filename, projectPath);
@@ -399,7 +400,7 @@ export class CloudflareAdapter implements DeployAdapter {
 
     for (const configPath of configPaths) {
       try {
-        const configContent = await this.fs.readFile(configPath, 'utf8');
+        const configContent = await readFileInside(this.fs, projectPath, configPath, 'utf8');
         // Parse JSONC (JSON with comments) using jsonc-parser
         return parseJsonc(configContent) as WranglerConfig;
       } catch {
@@ -412,46 +413,40 @@ export class CloudflareAdapter implements DeployAdapter {
   }
 
   private async collectFiles(
+    root: string,
     dirPath: string,
-    relativePath: string,
     files: Map<string, FileInfo>
   ): Promise<void> {
     try {
-      const entries = await this.fs.readdir(dirPath, { withFileTypes: true });
+      for (const entry of await listFilesInside(this.fs, root, dirPath)) {
+        const fullPath = entry.real;
+        const entryRelativePath = entry.path;
 
-      for (const entry of entries) {
-        const fullPath = `${dirPath}/${entry.name}`;
-        const entryRelativePath = relativePath ? `${relativePath}/${entry.name}` : entry.name;
+        try {
+          const fileContent = await this.fs.readFile(fullPath);
 
-        if (entry.isDirectory()) {
-          await this.collectFiles(fullPath, entryRelativePath, files);
-        } else if (entry.isFile()) {
-          try {
-            const fileContent = await this.fs.readFile(fullPath);
-
-            // Convert to Uint8Array
-            let content: Uint8Array;
-            if (typeof fileContent === 'string') {
-              content = new TextEncoder().encode(fileContent);
-            } else {
-              content = fileContent;
-            }
-
-            // Calculate hash (same algorithm as Wrangler uses)
-            const hash = await this.calculateHash(content);
-
-            // Determine content type
-            const contentType = this.getContentType(entry.name);
-
-            files.set(entryRelativePath, {
-              hash,
-              content,
-              size: content.length,
-              contentType,
-            });
-          } catch (error) {
-            console.warn(`Failed to read file ${fullPath}:`, error);
+          // Convert to Uint8Array
+          let content: Uint8Array;
+          if (typeof fileContent === 'string') {
+            content = new TextEncoder().encode(fileContent);
+          } else {
+            content = fileContent;
           }
+
+          // Calculate hash (same algorithm as Wrangler uses)
+          const hash = await this.calculateHash(content);
+
+          // Determine content type
+          const contentType = this.getContentType(entry.name);
+
+          files.set(entryRelativePath, {
+            hash,
+            content,
+            size: content.length,
+            contentType,
+          });
+        } catch (error) {
+          console.warn(`Failed to read file ${fullPath}:`, error);
         }
       }
     } catch (error) {
@@ -512,13 +507,9 @@ export class CloudflareAdapter implements DeployAdapter {
     return mimeTypes[ext] || 'application/octet-stream';
   }
 
-  private async fileExists(path: string): Promise<boolean> {
-    try {
-      const stat = await this.fs.stat(path);
-      return stat.isFile();
-    } catch {
-      return false;
-    }
+  /** Whether `path` is a file inside the project, links and all. */
+  private async fileExists(projectPath: string, path: string): Promise<boolean> {
+    return (await statInside(this.fs, projectPath, path))?.isFile() ?? false;
   }
 
   private getDefaultWorkerScript(): string {

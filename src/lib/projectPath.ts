@@ -115,14 +115,75 @@ export async function statInside(
   }
 }
 
+/** A file found by {@link listFilesInside}. */
+export interface FileInside {
+  /** Path relative to the directory listed, with `/` between components */
+  path: string;
+  /** Its last component */
+  name: string;
+  /** Where its contents really are (absolute, links resolved) */
+  real: string;
+}
+
+/**
+ * Every file under `dir` (absolute), following only links that stay inside
+ * `root` (others are skipped with a warning), sorted by path. A link to a
+ * directory it's already in is skipped, so links can't make it loop. `skip` leaves out entries by
+ * name, directories with all under them. Throws PathEscapeError if `dir`
+ * itself leads outside `root`, and the error of reading `dir` if it can't be.
+ */
+export async function listFilesInside(
+  fs: JSRuntimeFS,
+  root: string,
+  dir: string,
+  options?: { skip?: (name: string, isDirectory: boolean) => boolean },
+): Promise<FileInside[]> {
+  const files: FileInside[] = [];
+  // The directories being listed, outermost first: a link back to one would loop.
+  const walk = async (realDir: string, prefix: string, ancestors: Set<string>): Promise<void> => {
+    if (ancestors.has(realDir)) return;
+    const within = new Set(ancestors).add(realDir);
+    const names = [...await fs.readdir(realDir)].sort();
+    for (const name of names) {
+      const child = join(realDir, name);
+      let real: string;
+      try {
+        real = await realpathInside(fs, root, child);
+      } catch (error) {
+        console.warn(`Skipping ${child}:`, error instanceof Error ? error.message : error);
+        continue;
+      }
+      const st = await fs.stat(real).catch(() => undefined);
+      if (!st) continue;
+      const path = prefix ? `${prefix}/${name}` : name;
+      if (st.isDirectory()) {
+        if (options?.skip?.(name, true)) continue;
+        await walk(real, path, within);
+      } else if (st.isFile()) {
+        if (options?.skip?.(name, false)) continue;
+        files.push({ path, name, real });
+      }
+    }
+  };
+  await walk(await realpathInside(fs, root, dir), '', new Set());
+  return files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
 /**
  * Copy the tree at `source` into `target`, following only links that stay
- * inside `root` (others are skipped with a warning). Each directory is copied
- * once, so links can't make it loop.
+ * inside `root` (others are skipped with a warning): a link inside is copied
+ * as what it points to. A link to a directory being copied is skipped, so
+ * links can't make it loop. `skip` leaves out entries by name.
  */
-export async function copyTreeInside(fs: JSRuntimeFS, root: string, source: string, target: string): Promise<void> {
-  const seen = new Set<string>();
-  const copy = async (from: string, to: string): Promise<void> => {
+export async function copyTreeInside(
+  fs: JSRuntimeFS,
+  root: string,
+  source: string,
+  target: string,
+  options?: { skip?: (name: string) => boolean },
+): Promise<void> {
+  // The directories being copied, outermost first: a link back to one would loop.
+  const copy = async (from: string, to: string, ancestors: Set<string>): Promise<void> => {
     let real: string;
     try {
       real = await realpathInside(fs, root, from);
@@ -133,17 +194,18 @@ export async function copyTreeInside(fs: JSRuntimeFS, root: string, source: stri
     const st = await fs.stat(real).catch(() => undefined);
     if (!st) return;
     if (st.isDirectory()) {
-      if (seen.has(real)) return;
-      seen.add(real);
+      if (ancestors.has(real)) return;
+      const within = new Set(ancestors).add(real);
       await fs.mkdir(to, { recursive: true }).catch(() => {});
       for (const name of await fs.readdir(real)) {
-        await copy(join(real, name), join(to, name));
+        if (options?.skip?.(name)) continue;
+        await copy(join(real, name), join(to, name), within);
       }
     } else if (st.isFile()) {
       await fs.writeFile(to, await fs.readFile(real));
     }
   };
-  await copy(source, target);
+  await copy(source, target, new Set());
 }
 
 /**

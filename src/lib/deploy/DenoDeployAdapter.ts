@@ -1,6 +1,7 @@
 import type { JSRuntimeFS } from '../JSRuntime';
 import type { DeployAdapter, DeployOptions, DeployResult, DenoDeployConfig } from './types';
 import { proxyUrl } from '../proxyUrl';
+import { listFilesInside } from '@/lib/projectPath';
 
 interface Project {
   id: string;
@@ -65,7 +66,7 @@ export class DenoDeployAdapter implements DeployAdapter {
 
     // Step 2: Collect all files and build assets
     const assets: Record<string, { kind: string; content: string; encoding: string }> = {};
-    await this.collectFiles(distPath, '', assets);
+    await this.collectFiles(projectPath, distPath, assets);
 
     // Step 3: Create deployment with assets and domain
     const domain = `${project.name}.${this.baseDomain}`;
@@ -196,56 +197,50 @@ Deno.serve((req) => {
   }
 
   private async collectFiles(
+    root: string,
     dirPath: string,
-    relativePath: string,
     assets: Record<string, { kind: string; content: string; encoding: string }>
   ): Promise<void> {
     try {
-      const entries = await this.fs.readdir(dirPath, { withFileTypes: true });
+      for (const entry of await listFilesInside(this.fs, root, dirPath)) {
+        const fullPath = entry.real;
+        const entryRelativePath = entry.path;
 
-      for (const entry of entries) {
-        const fullPath = `${dirPath}/${entry.name}`;
-        const entryRelativePath = relativePath ? `${relativePath}/${entry.name}` : entry.name;
+        try {
+          const fileContent = await this.fs.readFile(fullPath);
 
-        if (entry.isDirectory()) {
-          await this.collectFiles(fullPath, entryRelativePath, assets);
-        } else if (entry.isFile()) {
-          try {
-            const fileContent = await this.fs.readFile(fullPath);
+          // Determine if file is text or binary based on extension
+          const isText = this.isTextFile(entry.name);
 
-            // Determine if file is text or binary based on extension
-            const isText = this.isTextFile(entry.name);
+          let content: string;
+          let encoding: 'utf-8' | 'base64';
 
-            let content: string;
-            let encoding: 'utf-8' | 'base64';
-
-            if (isText) {
-              if (typeof fileContent === 'string') {
-                content = fileContent;
-              } else {
-                content = new TextDecoder().decode(fileContent);
-              }
-              encoding = 'utf-8';
+          if (isText) {
+            if (typeof fileContent === 'string') {
+              content = fileContent;
             } else {
-              // Binary file - encode as base64
-              let bytes: Uint8Array;
-              if (typeof fileContent === 'string') {
-                bytes = new TextEncoder().encode(fileContent);
-              } else {
-                bytes = fileContent;
-              }
-              content = this.uint8ArrayToBase64(bytes);
-              encoding = 'base64';
+              content = new TextDecoder().decode(fileContent);
             }
-
-            assets[entryRelativePath] = {
-              kind: 'file',
-              content,
-              encoding,
-            };
-          } catch (error) {
-            console.warn(`Failed to read file ${fullPath}:`, error);
+            encoding = 'utf-8';
+          } else {
+            // Binary file - encode as base64
+            let bytes: Uint8Array;
+            if (typeof fileContent === 'string') {
+              bytes = new TextEncoder().encode(fileContent);
+            } else {
+              bytes = fileContent;
+            }
+            content = this.uint8ArrayToBase64(bytes);
+            encoding = 'base64';
           }
+
+          assets[entryRelativePath] = {
+            kind: 'file',
+            content,
+            encoding,
+          };
+        } catch (error) {
+          console.warn(`Failed to read file ${fullPath}:`, error);
         }
       }
     } catch (error) {

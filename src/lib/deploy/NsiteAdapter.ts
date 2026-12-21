@@ -5,6 +5,7 @@ import type { JSRuntimeFS } from '../JSRuntime';
 import type { DeployAdapter, DeployOptions, DeployProgress, DeployResult, NsiteDeployConfig } from './types';
 import { buildNsiteUrl, toNsiteDTag } from '../utils/nsite';
 import { publishToRelays } from './publishToRelays';
+import { listFilesInside } from '@/lib/projectPath';
 
 /** nsite v2 root-site kind (replaceable by pubkey+kind) */
 const NSITE_ROOT_SITE_KIND = 15128;
@@ -677,7 +678,7 @@ export class NsiteAdapter implements DeployAdapter {
     }
 
     // ── Step 1: Walk dist/ and read + hash all files ──────────────────────────
-    const files = await this.collectFiles(distPath, onProgress);
+    const files = await this.collectFiles(projectPath, distPath, onProgress);
 
     if (files.length === 0) {
       throw new Error('No files found in dist directory.');
@@ -812,18 +813,18 @@ export class NsiteAdapter implements DeployAdapter {
    * Files are read in parallel and returned sorted by path.
    */
   private async collectFiles(
+    projectPath: string,
     distPath: string,
     onProgress?: (progress: DeployProgress) => void,
   ): Promise<FileEntry[]> {
-    const paths: string[] = [];
-    await this.walk(distPath, '', paths);
-    paths.sort();
+    // Links are followed only while they stay inside the project
+    const entries = await listFilesInside(this.fs, projectPath, distPath);
 
     onProgress?.({ stage: 'Reading files' });
 
-    return Promise.all(paths.map(async (relPath) => {
+    return Promise.all(entries.map(async ({ path: relPath, real }) => {
       const fullPath = `${distPath}/${relPath}`;
-      const raw = await this.fs.readFile(fullPath) as Uint8Array;
+      const raw = await this.fs.readFile(real) as Uint8Array;
       // raw.slice() copies bytes into a new Uint8Array backed by a concrete ArrayBuffer,
       // avoiding the SharedArrayBuffer variant that Web Crypto and Blob refuse.
       const sliced = raw.slice();
@@ -831,21 +832,6 @@ export class NsiteAdapter implements DeployAdapter {
       const sha256 = await sha256Hex(sliced);
       const contentType = mime.getType(fullPath) || 'application/octet-stream';
       return { path: `/${relPath}`, data, sha256, contentType };
-    }));
-  }
-
-  /** Collect the relative paths of every file under a directory. */
-  private async walk(dirPath: string, relativePrefix: string, paths: string[]): Promise<void> {
-    const entries = await this.fs.readdir(dirPath, { withFileTypes: true });
-
-    await Promise.all(entries.map(async (entry) => {
-      const relPath = relativePrefix ? `${relativePrefix}/${entry.name}` : entry.name;
-
-      if (entry.isDirectory()) {
-        await this.walk(`${dirPath}/${entry.name}`, relPath, paths);
-      } else if (entry.isFile()) {
-        paths.push(relPath);
-      }
     }));
   }
 }

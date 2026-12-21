@@ -1,6 +1,7 @@
 import type { JSRuntimeFS } from '../JSRuntime';
 import type { DeployAdapter, DeployOptions, DeployResult, RailwayDeployConfig } from './types';
 import { proxyUrl } from '../proxyUrl';
+import { listFilesInside } from '@/lib/projectPath';
 
 interface Workspace {
   id: string;
@@ -315,7 +316,7 @@ export class RailwayAdapter implements DeployAdapter {
 
     // Collect all files excluding common dev files
     const files = new Map<string, Uint8Array>();
-    await this.collectFilesForTarball(projectPath, '', files);
+    await this.collectFilesForTarball(projectPath, files);
 
     // Create a simple tar.gz equivalent using browser APIs
     // Since we're in a browser environment, we'll create a structure that Railway can accept
@@ -325,8 +326,7 @@ export class RailwayAdapter implements DeployAdapter {
   }
 
   private async collectFilesForTarball(
-    dirPath: string,
-    relativePath: string,
+    projectPath: string,
     files: Map<string, Uint8Array>
   ): Promise<void> {
     // Directories to exclude
@@ -364,38 +364,29 @@ export class RailwayAdapter implements DeployAdapter {
     ]);
 
     try {
-      const entries = await this.fs.readdir(dirPath, { withFileTypes: true });
+      // Links are followed only while they stay inside the project
+      const entries = await listFilesInside(this.fs, projectPath, projectPath, {
+        skip: (name) => excludeDirs.has(name) || excludeFiles.has(name),
+      });
 
       for (const entry of entries) {
-        // Skip excluded directories and files
-        if (excludeDirs.has(entry.name) || excludeFiles.has(entry.name)) {
-          continue;
-        }
+        try {
+          const fileContent = await this.fs.readFile(entry.real);
 
-        const fullPath = `${dirPath}/${entry.name}`;
-        const entryRelativePath = relativePath ? `${relativePath}/${entry.name}` : entry.name;
-
-        if (entry.isDirectory()) {
-          await this.collectFilesForTarball(fullPath, entryRelativePath, files);
-        } else if (entry.isFile()) {
-          try {
-            const fileContent = await this.fs.readFile(fullPath);
-
-            let bytes: Uint8Array;
-            if (typeof fileContent === 'string') {
-              bytes = new TextEncoder().encode(fileContent);
-            } else {
-              bytes = fileContent;
-            }
-
-            files.set(entryRelativePath, bytes);
-          } catch (error) {
-            console.warn(`Failed to read file ${fullPath}:`, error);
+          let bytes: Uint8Array;
+          if (typeof fileContent === 'string') {
+            bytes = new TextEncoder().encode(fileContent);
+          } else {
+            bytes = fileContent;
           }
+
+          files.set(entry.path, bytes);
+        } catch (error) {
+          console.warn(`Failed to read file ${entry.real}:`, error);
         }
       }
     } catch (error) {
-      console.warn(`Failed to read directory ${dirPath}:`, error);
+      console.warn(`Failed to read directory ${projectPath}:`, error);
     }
   }
 

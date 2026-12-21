@@ -1,6 +1,7 @@
 import type { JSRuntimeFS } from '../JSRuntime';
 import type { DeployAdapter, DeployOptions, DeployResult, VercelDeployConfig } from './types';
 import { proxyUrl } from '../proxyUrl';
+import { listFilesInside } from '@/lib/projectPath';
 
 interface VercelFile {
   file: string;
@@ -49,7 +50,7 @@ export class VercelAdapter implements DeployAdapter {
 
     // Collect all files from dist directory
     const files: VercelFile[] = [];
-    await this.collectFiles(distPath, '', files);
+    await this.collectFiles(projectPath, distPath, files);
 
     // Create deployment payload
     const deploymentPayload = {
@@ -98,45 +99,38 @@ export class VercelAdapter implements DeployAdapter {
   }
 
   private async collectFiles(
+    root: string,
     dirPath: string,
-    relativePath: string,
     files: VercelFile[]
   ): Promise<void> {
     try {
-      const entries = await this.fs.readdir(dirPath, { withFileTypes: true });
+      for (const entry of await listFilesInside(this.fs, root, dirPath)) {
+        const fullPath = entry.real;
+        const entryRelativePath = entry.path;
 
-      for (const entry of entries) {
-        const fullPath = `${dirPath}/${entry.name}`;
-        const entryRelativePath = relativePath ? `${relativePath}/${entry.name}` : entry.name;
+        try {
+          // Read file content
+          const fileContent = await this.fs.readFile(fullPath);
 
-        if (entry.isDirectory()) {
-          // Recursively collect files from subdirectories
-          await this.collectFiles(fullPath, entryRelativePath, files);
-        } else if (entry.isFile()) {
-          try {
-            // Read file content
-            const fileContent = await this.fs.readFile(fullPath);
-
-            // Convert to base64 for Vercel API
-            let base64Content: string;
-            if (typeof fileContent === 'string') {
-              base64Content = btoa(fileContent);
-            } else {
-              // Handle Uint8Array
-              const binary = Array.from(fileContent)
-                .map(byte => String.fromCharCode(byte))
-                .join('');
-              base64Content = btoa(binary);
-            }
-
-            files.push({
-              file: entryRelativePath,
-              data: base64Content,
-              encoding: 'base64',
-            });
-          } catch (error) {
-            console.warn(`Failed to read file ${fullPath}:`, error);
+          // Convert to base64 for Vercel API
+          let base64Content: string;
+          if (typeof fileContent === 'string') {
+            base64Content = btoa(fileContent);
+          } else {
+            // Handle Uint8Array
+            const binary = Array.from(fileContent)
+              .map(byte => String.fromCharCode(byte))
+              .join('');
+            base64Content = btoa(binary);
           }
+
+          files.push({
+            file: entryRelativePath,
+            data: base64Content,
+            encoding: 'base64',
+          });
+        } catch (error) {
+          console.warn(`Failed to read file ${fullPath}:`, error);
         }
       }
     } catch (error) {

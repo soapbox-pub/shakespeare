@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import type { JSRuntimeFS } from '../JSRuntime';
 import type { DeployAdapter, DeployOptions, DeployResult, NetlifyDeployConfig } from './types';
 import { proxyUrl } from '../proxyUrl';
+import { listFilesInside } from '@/lib/projectPath';
 
 interface NetlifySite {
   id: string;
@@ -70,16 +71,16 @@ export class NetlifyAdapter implements DeployAdapter {
     // Collect files and their SHA1 hashes
     const files: Record<string, string> = {};
     const fileContents = new Map<string, Uint8Array>();
-    await this.collectFiles(distPath, '', files, fileContents);
+    await this.collectFiles(projectPath, distPath, files, fileContents);
 
     // Ensure _redirects file exists for SPA routing
-    await this.ensureRedirectsInFiles(distPath, files, fileContents);
+    await this.ensureRedirectsInFiles(files, fileContents);
 
     // Collect functions and their SHA256 hashes
     const functions: Record<string, string> = {};
     const functionZips = new Map<string, Blob>();
     const functionsPath = `${projectPath}/netlify/functions`;
-    await this.collectFunctions(functionsPath, functions, functionZips);
+    await this.collectFunctions(projectPath, functionsPath, functions, functionZips);
 
     // Create deploy with file and function digests
     const deployResponse = await this.createDeployWithDigest(activeSiteId, files, functions);
@@ -179,29 +180,23 @@ export class NetlifyAdapter implements DeployAdapter {
   }
 
   private async collectFiles(
+    root: string,
     dirPath: string,
-    relativePath: string,
     files: Record<string, string>,
     fileContents: Map<string, Uint8Array>
   ): Promise<void> {
     try {
-      const entries = await this.fs.readdir(dirPath, { withFileTypes: true });
+      for (const entry of await listFilesInside(this.fs, root, dirPath)) {
+        const fullPath = entry.real;
+        const relPath = entry.path;
 
-      for (const entry of entries) {
-        const fullPath = `${dirPath}/${entry.name}`;
-        const relPath = relativePath ? `${relativePath}/${entry.name}` : entry.name;
-
-        if (entry.isDirectory()) {
-          await this.collectFiles(fullPath, relPath, files, fileContents);
-        } else if (entry.isFile()) {
-          try {
-            const fileContent = await this.fs.readFile(fullPath);
-            const sha1 = await this.calculateSHA1(fileContent);
-            files[`/${relPath}`] = sha1;
-            fileContents.set(sha1, fileContent);
-          } catch {
-            console.warn(`Failed to read file ${fullPath}`);
-          }
+        try {
+          const fileContent = await this.fs.readFile(fullPath);
+          const sha1 = await this.calculateSHA1(fileContent);
+          files[`/${relPath}`] = sha1;
+          fileContents.set(sha1, fileContent);
+        } catch {
+          console.warn(`Failed to read file ${fullPath}`);
         }
       }
     } catch {
@@ -214,20 +209,11 @@ export class NetlifyAdapter implements DeployAdapter {
    * If not present in dist directory, adds it to the files manifest
    */
   private async ensureRedirectsInFiles(
-    distPath: string,
     files: Record<string, string>,
     fileContents: Map<string, Uint8Array>
   ): Promise<void> {
-    const redirectsPath = `${distPath}/_redirects`;
-
-    try {
-      // Check if _redirects file already exists
-      const stat = await this.fs.stat(redirectsPath);
-      if (!stat.isFile()) {
-        throw new Error('_redirects is not a file');
-      }
-      // File exists, already collected by collectFiles
-    } catch {
+    // collectFiles has it, unless there's none (or it links out of the project)
+    if (!files['/_redirects']) {
       // File doesn't exist, add default _redirects
       const defaultRedirects = '/* /index.html 200';
       const content = new TextEncoder().encode(defaultRedirects);
@@ -238,44 +224,37 @@ export class NetlifyAdapter implements DeployAdapter {
   }
 
   private async collectFunctions(
+    projectPath: string,
     functionsPath: string,
     functions: Record<string, string>,
     functionZips: Map<string, Blob>
   ): Promise<void> {
     try {
-      // Check if functions directory exists
-      const stat = await this.fs.stat(functionsPath);
-      if (!stat.isDirectory()) {
-        return;
-      }
-
-      const entries = await this.fs.readdir(functionsPath, { withFileTypes: true });
+      // The directory's own files, following only links that stay inside the project
+      const entries = (await listFilesInside(this.fs, projectPath, functionsPath))
+        .filter((entry) => !entry.path.includes('/'));
 
       for (const entry of entries) {
-        if (entry.isFile()) {
-          const fullPath = `${functionsPath}/${entry.name}`;
-          
-          // Only process .mjs files (ES modules)
-          // Note: .js and .ts files require bundling which is not supported in this adapter
-          if (entry.name.endsWith('.mjs')) {
-            try {
-              const functionContent = await this.fs.readFile(fullPath);
-              
-              // Create a zip for this function
-              const zip = new JSZip();
-              zip.file(entry.name, functionContent);
-              const zipBlob = await zip.generateAsync({ type: 'blob' });
-              
-              // Calculate SHA256 hash
-              const sha256 = await this.calculateSHA256FromBlob(zipBlob);
-              
-              // Function name without extension
-              const functionName = entry.name.replace(/\.mjs$/, '');
-              functions[functionName] = sha256;
-              functionZips.set(sha256, zipBlob);
-            } catch (error) {
-              console.warn(`Failed to process function ${entry.name}:`, error);
-            }
+        // Only process .mjs files (ES modules)
+        // Note: .js and .ts files require bundling which is not supported in this adapter
+        if (entry.name.endsWith('.mjs')) {
+          try {
+            const functionContent = await this.fs.readFile(entry.real);
+
+            // Create a zip for this function
+            const zip = new JSZip();
+            zip.file(entry.name, functionContent);
+            const zipBlob = await zip.generateAsync({ type: 'blob' });
+
+            // Calculate SHA256 hash
+            const sha256 = await this.calculateSHA256FromBlob(zipBlob);
+
+            // Function name without extension
+            const functionName = entry.name.replace(/\.mjs$/, '');
+            functions[functionName] = sha256;
+            functionZips.set(sha256, zipBlob);
+          } catch (error) {
+            console.warn(`Failed to process function ${entry.name}:`, error);
           }
         }
       }

@@ -4,7 +4,7 @@ import { Git } from '@/lib/git';
 import type { JSRuntimeFS } from '@/lib/JSRuntime';
 import { ensurePersistentStorage } from '@/lib/persistentStorage';
 import { DotAI } from '@/lib/DotAI';
-import { readFileInside } from '@/lib/projectPath';
+import { copyTreeInside, readFileInside } from '@/lib/projectPath';
 import { moveChatDraft, writeChatDraft } from '@/lib/chatDrafts';
 
 // Polyfill Buffer for browser
@@ -197,35 +197,17 @@ export class ProjectsManager {
    * Copy a directory recursively from source to destination
    * @param skipGit - Whether to skip the .git directory (default: true)
    */
+  /**
+   * Copy a project or template. Links that stay inside it are copied as what
+   * they point to, and links out of it are skipped, as the build copies
+   * public/: a project is untrusted, and its copy mustn't take in files from
+   * elsewhere in the VFS.
+   */
   private async copyDirectory(sourcePath: string, destPath: string, skipGit = true): Promise<void> {
-    // Ensure destination directory exists
     await this.fs.mkdir(destPath, { recursive: true });
-
-    const entries = await this.fs.readdir(sourcePath);
-
-    for (const entry of entries) {
-      // Skip .git directory if skipGit is true
-      if (skipGit && entry === '.git') continue;
-
-      const sourceFullPath = `${sourcePath}/${entry}`;
-      const destFullPath = `${destPath}/${entry}`;
-
-      try {
-        const stat = await this.fs.lstat(sourceFullPath);
-
-        if (stat.isDirectory()) {
-          // Recursively copy subdirectories
-          await this.copyDirectory(sourceFullPath, destFullPath, skipGit);
-        } else if (stat.isFile()) {
-          // Copy file
-          const content = await this.fs.readFile(sourceFullPath);
-          await this.fs.writeFile(destFullPath, content);
-        }
-      } catch (error) {
-        console.warn(`Failed to copy ${sourceFullPath}:`, error);
-        // Continue copying other files
-      }
-    }
+    await copyTreeInside(this.fs, sourcePath, sourcePath, destPath, {
+      skip: skipGit ? (name) => name === '.git' : undefined,
+    });
   }
 
   async createProject(name: string, templateUrl: string, customId?: string, templateMetadata?: { name: string; description: string }): Promise<Project> {

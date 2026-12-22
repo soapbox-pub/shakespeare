@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 12+ backup and device-transfer rules.
+
+    Everything Shakespeare keeps is in the WebView's data: localStorage holds
+    the Nostr login (an nsec for nsec logins), wallet connections, AI provider
+    API keys and Git and deploy credentials, and IndexedDB holds the projects.
+    None of it may leave the device in a backup or a transfer, and the two
+    can't be told apart, so the WebView's whole directory is excluded.
+
+    android:allowBackup="false" turns off cloud backup, but on Android 12 and
+    later a device-to-device transfer ignores it; these rules cover both.
+
+    See: https://developer.android.com/about/versions/12/backup-restore
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="database" path="webview.db" />
+        <exclude domain="database" path="webviewCache.db" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="database" path="webview.db" />
+        <exclude domain="database" path="webviewCache.db" />
+    </device-transfer>
+</data-extraction-rules>

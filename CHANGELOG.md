@@ -1,5 +1,17 @@
 # Changelog
 
+## [9.23.4] - 2026-12-22
+
+### Changed
+- On Android, Shakespeare's data is no longer copied into your device backups or moved over when you transfer to a new phone, so your login and keys stay on this device. Your projects aren't restored from a backup either: push them to a Git repository to keep a copy
+- Shakespeare can update the app listing for the project you're working on, but no longer one with a custom identifier of your choosing. Change those from the App dialog yourself
+
+### Fixed
+- Security: opening a project can no longer run code of the project's choosing through the skills it ships with
+- Security: an app in the preview can't be remembered as allowed to sign logins to websites and relays, delete your posts, talk to your wallet, or read decrypted secrets like private keys and wallet connections. Shakespeare asks every time, and shows what each request is for
+- Security: Shakespeare won't replace another of your app listings, and won't publish anything when your signer has switched to a different account
+- Updated the Android app's foundations to the latest version
+
 ## [9.23.3] - 2026-12-20
 
 ### Changed

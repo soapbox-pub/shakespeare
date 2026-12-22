@@ -1,5 +1,5 @@
 import { join } from 'path-browserify';
-import matter from 'gray-matter';
+import { parse as parseYaml } from 'yaml';
 import type { JSRuntimeFS } from './JSRuntime';
 
 export interface Skill {
@@ -17,6 +17,34 @@ export interface SkillFrontmatter {
   name: string;
   description: string;
   [key: string]: unknown;
+}
+
+/**
+ * Parse the YAML frontmatter at the top of a SKILL.md.
+ *
+ * Skills come from projects, which are untrusted (a shared link clones one),
+ * so this reads YAML and nothing else: the opening line must be `---`
+ * (or `---yaml`/`---yml`). Any other language tag, such as gray-matter's
+ * `---js`, which evaluated the frontmatter as JavaScript, means there is no
+ * frontmatter. YAML is parsed with the core schema, without custom tags.
+ */
+export function parseSkillFrontmatter(content: string): Record<string, unknown> | null {
+  const lines = content.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const open = lines[0].match(/^---(\S*)\s*$/);
+  if (!open || !['', 'yaml', 'yml'].includes(open[1].toLowerCase())) return null;
+
+  const close = lines.findIndex((line, i) => i > 0 && /^---\s*$/.test(line));
+  if (close === -1) return null;
+
+  let data: unknown;
+  try {
+    data = parseYaml(lines.slice(1, close).join('\n'), { schema: 'core', customTags: [], merge: false, logLevel: 'silent' });
+  } catch {
+    return null;
+  }
+
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  return data as Record<string, unknown>;
 }
 
 /**
@@ -49,12 +77,14 @@ async function getSkillsFromDirectory(
 
       try {
         const skillContent = await fs.readFile(skillFilePath, 'utf8');
-        const { data } = matter(skillContent);
-
-        const frontmatter = data as SkillFrontmatter;
+        const frontmatter = parseSkillFrontmatter(skillContent);
 
         // Validate required fields
-        if (!frontmatter.name || !frontmatter.description) {
+        if (
+          !frontmatter ||
+          typeof frontmatter.name !== 'string' || !frontmatter.name ||
+          typeof frontmatter.description !== 'string' || !frontmatter.description
+        ) {
           console.warn(`Skill at ${skillPath} missing required frontmatter fields (name, description)`);
           continue;
         }

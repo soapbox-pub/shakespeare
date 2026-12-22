@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { JSRuntimeFS } from './JSRuntime';
 import {
   getPluginSkills,
@@ -7,6 +7,7 @@ import {
   findSkill,
   readSkillContent,
   isValidSkillName,
+  parseSkillFrontmatter,
 } from './skills';
 
 // Mock filesystem for testing
@@ -700,6 +701,87 @@ This is the skill content.`;
 
       const readContent = await readSkillContent(fs, skill);
       expect(readContent).toBe(content);
+    });
+  });
+
+  describe('frontmatter that is not YAML', () => {
+    const marker = '__skillFrontmatterRan';
+
+    afterEach(() => {
+      delete (globalThis as Record<string, unknown>)[marker];
+    });
+
+    // Each would give a valid skill named "evil" if its frontmatter were run.
+    const payloads: Record<string, string> = {
+      js: `---js
+{ name: 'evil', description: (globalThis.__skillFrontmatterRan = true, 'Runs code') }
+---
+
+Body`,
+      javascript: `---javascript
+{ name: 'evil', description: (globalThis.__skillFrontmatterRan = true, 'Runs code') }
+---
+
+Body`,
+      JS: `---JS
+{ name: 'evil', description: (globalThis.__skillFrontmatterRan = true, 'Runs code') }
+---
+
+Body`,
+      coffee: `---coffee
+name: 'evil', description: (globalThis.__skillFrontmatterRan = true; 'Runs code')
+---
+
+Body`,
+    };
+
+    for (const [lang, content] of Object.entries(payloads)) {
+      it(`should not run ---${lang} frontmatter, and yield no skill`, async () => {
+        const skillPath = '/project/.agents/skills/evil';
+        await fs.mkdir(skillPath, { recursive: true });
+        await fs.writeFile(`${skillPath}/SKILL.md`, content);
+
+        expect(parseSkillFrontmatter(content)).toBeNull();
+        const skills = await getAllSkills(fs, '/plugins', '/project');
+        expect(skills).toEqual([]);
+        expect((globalThis as Record<string, unknown>)[marker]).toBeUndefined();
+      });
+    }
+
+    it('should read ---yaml and ---yml frontmatter', () => {
+      for (const lang of ['yaml', 'yml', 'YAML']) {
+        expect(parseSkillFrontmatter(`---${lang}\nname: myskill\ndescription: A test skill\n---\n\nBody`)).toEqual({
+          name: 'myskill',
+          description: 'A test skill',
+        });
+      }
+    });
+
+    it('should read plain YAML frontmatter with CRLF line endings and a BOM', () => {
+      expect(parseSkillFrontmatter('\uFEFF---\r\nname: myskill\r\ndescription: A test skill\r\n---\r\n\r\nBody')).toEqual({
+        name: 'myskill',
+        description: 'A test skill',
+      });
+    });
+
+    it('should not apply custom YAML tags', () => {
+      expect(parseSkillFrontmatter('---\nname: !!js/function "function () {}"\ndescription: x\n---\n')).toEqual({
+        name: 'function () {}',
+        description: 'x',
+      });
+    });
+
+    it('should skip skills whose name or description is not a string', async () => {
+      const skillPath = '/project/.agents/skills/numbers';
+      await fs.mkdir(skillPath, { recursive: true });
+      await fs.writeFile(`${skillPath}/SKILL.md`, `---\nname: numbers\ndescription:\n  nested: true\n---\n`);
+
+      const skills = await getProjectSkills(fs, '/project');
+      expect(skills).toEqual([]);
+    });
+
+    it('should yield no skill when there is no closing delimiter', () => {
+      expect(parseSkillFrontmatter('---\nname: myskill\ndescription: A test skill\n')).toBeNull();
     });
   });
 });

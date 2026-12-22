@@ -59,6 +59,11 @@ export interface NsiteDeployConfig {
   nostr: NPool;
   /** Nostr signer for the logged-in user — used to sign auth events and the manifest */
   signer: NostrSigner;
+  /**
+   * Hex pubkey of the logged-in user. The deploy refuses to go on if the
+   * signer is on another account, or signs the manifest with one.
+   */
+  pubkey?: string;
   gateway: string;
   relayUrls: string[];
   blossomServers: string[];

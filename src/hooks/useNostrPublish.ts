@@ -2,6 +2,7 @@ import { useNostr } from "@nostrify/react";
 import { useMutation, type UseMutationResult } from "@tanstack/react-query";
 
 import { useCurrentUser } from "./useCurrentUser";
+import { assertSignedBy } from "@/lib/signedBy";
 
 import type { NostrEvent } from "@nostrify/nostrify";
 
@@ -27,6 +28,7 @@ export function useNostrPublish(): UseMutationResult<NostrEvent, Error, NostrEve
           tags,
           created_at: t.created_at ?? Math.floor(Date.now() / 1000),
         });
+        assertSignedBy(event, user.pubkey);
 
         await nostr.event(event, { signal: AbortSignal.timeout(5000) });
         return event;

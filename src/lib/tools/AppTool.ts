@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { NPool, NRelay1 } from '@nostrify/nostrify';
-import type { NostrSigner } from '@nostrify/nostrify';
+import type { NostrEvent, NostrSigner } from '@nostrify/nostrify';
 
 import { DotAI } from '../DotAI';
 import { buildAppEvent } from '../appEvent';
+import { assertSignedBy } from '../signedBy';
 import type { Tool, ToolResult } from './Tool';
 import type { JSRuntimeFS } from '../JSRuntime';
 
@@ -13,7 +14,6 @@ interface AppToolParams {
   about?: string;
   picture?: string;
   website?: string;
-  d?: string;
   supported_kinds?: string[];
   web_handlers?: Array<{ url: string; type?: string }>;
 }
@@ -23,6 +23,14 @@ interface AppToolParams {
  *
  * The agent must call `view_app` at least once in a session before calling `update_app`.
  * This ensures the agent is aware of the current state before making changes.
+ *
+ * The `d` tag isn't the agent's to choose: a kind 31990 is replaced by any
+ * newer one at the same coordinate, so a `d` taken from the conversation (or
+ * from a project's contents) could overwrite another of the user's apps. A
+ * new app's `d` is the project's id. One stored in `.git/shakespeare/app.json`
+ * (which the agent can also write) is used only if it is the user's and is
+ * the project's id, or names no app of theirs on the relays yet; any other
+ * app the user has published is changed only from the App dialog.
  */
 export class AppTool implements Tool<AppToolParams> {
   private hasViewed = false;
@@ -39,7 +47,6 @@ export class AppTool implements Tool<AppToolParams> {
     about: z.string().optional().describe('Short description of the app.'),
     picture: z.string().optional().describe('URL to the app icon.'),
     website: z.string().optional().describe('App website URL.'),
-    d: z.string().optional().describe('Unique identifier (d-tag) for the app. Defaults to the project ID. Cannot be changed after first publish.'),
     supported_kinds: z.array(z.string()).optional().describe('Array of event kind numbers this app handles.'),
     web_handlers: z.array(z.object({
       url: z.string().describe('Handler URL pattern with <bech32> placeholder.'),
@@ -188,19 +195,31 @@ export class AppTool implements Tool<AppToolParams> {
     const dotAI = new DotAI(this.fs, this.cwd);
     const existingConfig = await dotAI.readAppConfig();
 
-    // Determine the d-tag
-    let dTag: string;
-    if (existingConfig) {
-      // Use existing d-tag (cannot be changed)
-      const parts = existingConfig.a.split(':');
-      dTag = parts.slice(2).join(':');
-    } else {
-      // Use provided d-tag or derive from project path
-      dTag = args.d?.trim() || this.cwd.split('/').pop() || crypto.randomUUID();
-    }
-
     if (!args.name?.trim()) {
       throw new Error('App name is required. Provide a "name" parameter.');
+    }
+
+    const projectId = this.cwd.split('/').filter(Boolean).pop();
+    if (!projectId) {
+      throw new Error('Could not tell which project this is.');
+    }
+
+    // The d-tag: the stored one if it is this user's, else the project's id.
+    let dTag = projectId;
+    const stored = existingConfig?.a.split(':');
+    if (stored && stored.length >= 3 && stored[0] === '31990' && stored[1] === this.pubkey) {
+      dTag = stored.slice(2).join(':');
+    }
+
+    if (dTag !== projectId) {
+      const existing = await this.findUserApp(dTag);
+      if (existing !== null) {
+        throw new Error(
+          `The app stored for this project ("${dTag}") isn't named after the project, and the user already has an app ` +
+          'published under that identifier, so it could be another app. Ask the user to update it from the App dialog ' +
+          '(project menu, App) instead.',
+        );
+      }
     }
 
     // Build event content and tags
@@ -229,6 +248,7 @@ export class AppTool implements Tool<AppToolParams> {
       tags,
       created_at: Math.floor(Date.now() / 1000),
     });
+    assertSignedBy(event, this.pubkey);
 
     // Publish to relays
     const pool = this.createPool();
@@ -252,6 +272,26 @@ export class AppTool implements Tool<AppToolParams> {
             : `App "${args.name!.trim()}" has been published to Nostr.`,
         }, null, 2),
       };
+    } finally {
+      await pool.close();
+    }
+  }
+
+  /**
+   * The user's kind 31990 with this `d` tag on the relays, null if there is
+   * none. Throws if the relays can't be asked, since a missing answer can't
+   * show that nothing would be replaced.
+   */
+  private async findUserApp(dTag: string): Promise<NostrEvent | null> {
+    const pool = this.createPool();
+    try {
+      const events = await pool.query(
+        [{ kinds: [31990], authors: [this.pubkey!], '#d': [dTag], limit: 1 }],
+        { signal: AbortSignal.timeout(5000) },
+      );
+      return events.find((e) => e.pubkey === this.pubkey) ?? null;
+    } catch {
+      throw new Error(`Could not check the relays for an app named "${dTag}" already. Try again later.`);
     } finally {
       await pool.close();
     }

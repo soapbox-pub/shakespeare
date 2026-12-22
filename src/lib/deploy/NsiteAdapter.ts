@@ -6,6 +6,7 @@ import type { DeployAdapter, DeployOptions, DeployProgress, DeployResult, NsiteD
 import { buildNsiteUrl, toNsiteDTag } from '../utils/nsite';
 import { publishToRelays } from './publishToRelays';
 import { listFilesInside } from '@/lib/projectPath';
+import { assertSignedBy } from '@/lib/signedBy';
 
 /** nsite v2 root-site kind (replaceable by pubkey+kind) */
 const NSITE_ROOT_SITE_KIND = 15128;
@@ -635,6 +636,7 @@ export class NsiteAdapter implements DeployAdapter {
   private fs: JSRuntimeFS;
   private nostr: NsiteDeployConfig['nostr'];
   private signer: NostrSigner;
+  private expectedPubkey?: string;
   private gateway: string;
   private relayUrls: string[];
   private blossomServers: string[];
@@ -648,6 +650,7 @@ export class NsiteAdapter implements DeployAdapter {
     this.fs = config.fs;
     this.nostr = config.nostr;
     this.signer = config.signer;
+    this.expectedPubkey = config.pubkey;
     this.gateway = config.gateway;
     this.relayUrls = config.relayUrls;
     this.blossomServers = config.blossomServers;
@@ -670,6 +673,12 @@ export class NsiteAdapter implements DeployAdapter {
     }
 
     const pubkey = await this.signer.getPublicKey();
+    if (this.expectedPubkey && pubkey !== this.expectedPubkey) {
+      throw new Error(
+        'The signer is on a different account than the one you are logged in with. ' +
+        'Switch your signer back to that account, or log in with the one it is on.',
+      );
+    }
     const npub = nip19.npubEncode(pubkey);
 
     const serverBases = this.blossomServers.map(s => s.replace(/\/$/, ''));
@@ -757,6 +766,9 @@ export class NsiteAdapter implements DeployAdapter {
     } catch (error) {
       throw new Error(describeSigningFailure(error, template, pathTags.length));
     }
+    // The site's URL and its blobs' auth are this pubkey's: a manifest signed
+    // by another account would publish (or replace) a site under it.
+    assertSignedBy(manifestEvent, pubkey);
 
     // The last point a cancel can take back: once a relay has the manifest,
     // the site is live.

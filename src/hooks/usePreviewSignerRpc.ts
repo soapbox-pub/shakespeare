@@ -6,17 +6,33 @@
  * imported from anywhere, so every operation except `getPublicKey` is gated
  * by a permission prompt. Only one prompt is shown at a time; requests that
  * arrive while one is open are rejected.
+ *
+ * Some requests are asked about every time, whatever was remembered: signing
+ * kinds that act as the user elsewhere or hold their money
+ * (`NEVER_REMEMBER_SIGN_KINDS`), and decryptions whose plaintext holds a
+ * secret (an nsec, a wallet connection, a seed phrase, a Cashu wallet's key
+ * or tokens). Deletions aimed at a wallet record are flagged as destructive.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { NostrEvent } from '@nostrify/nostrify';
+import { useNostr } from '@nostrify/react';
 
 import { useCurrentUser } from '@/hooks/useCurrentUser';
 import {
+  canRememberPreviewPermission,
   getPreviewPermission,
   setPreviewPermission,
   type PreviewPermissionScope,
   type PreviewPermissionType,
 } from '@/lib/previewPermissions';
+import {
+  deletesSensitiveRecord,
+  deletionLookupFilter,
+  describeSignTarget,
+  sensitivePlaintextType,
+  type PreviewSignTarget,
+  type SensitivePlaintextType,
+} from '@/lib/previewSignerGuards';
 
 /** A permission prompt waiting for the user's decision. */
 export interface PreviewPromptState {
@@ -31,6 +47,14 @@ export interface PreviewPromptState {
   event?: Record<string, unknown>;
   /** For decrypt: whether the data is encrypted to the user's own key. */
   self?: boolean;
+  /** Whether the prompt offers to remember the decision. */
+  rememberable: boolean;
+  /** For kinds that are asked about every time: what the signature acts on. */
+  target?: PreviewSignTarget;
+  /** For signEvent: the deletion targets a record holding the user's wallet. */
+  destructive?: boolean;
+  /** For decrypt: the secret the plaintext holds, asked about every time. */
+  secret?: SensitivePlaintextType;
 }
 
 export interface PreviewPromptDecision {
@@ -38,7 +62,7 @@ export interface PreviewPromptDecision {
   remember: boolean;
 }
 
-type PromptRequest = Omit<PreviewPromptState, 'id'>;
+type PromptRequest = Omit<PreviewPromptState, 'id' | 'rememberable'>;
 
 interface PromptResolver {
   resolve: (decision: PreviewPromptDecision) => void;
@@ -54,6 +78,7 @@ function getDTags(tags: unknown): string[] {
 
 export function usePreviewSignerRpc(projectId: string) {
   const { user } = useCurrentUser();
+  const { nostr } = useNostr();
   const [pendingPrompt, setPendingPrompt] = useState<PreviewPromptState | null>(null);
 
   const promptResolverRef = useRef<PromptResolver | null>(null);
@@ -74,7 +99,7 @@ export function usePreviewSignerRpc(projectId: string) {
    * prompt is open is rejected: replacing the prompt would let the page swap
    * in a different request just before the user clicks Allow.
    */
-  const showPrompt = useCallback((request: PromptRequest): Promise<PreviewPromptDecision> => {
+  const showPrompt = useCallback((request: Omit<PreviewPromptState, 'id'>): Promise<PreviewPromptDecision> => {
     return new Promise((resolve, reject) => {
       if (promptResolverRef.current) {
         reject(new Error('Another permission request is pending'));
@@ -96,13 +121,15 @@ export function usePreviewSignerRpc(projectId: string) {
 
     const scope: PreviewPermissionScope = { type: request.type, kind: request.kind, dTag: request.dTag, self: request.self };
 
+    const rememberable = canRememberPreviewPermission(scope);
+
     const stored = getPreviewPermission(projectId, user.pubkey, scope);
     if (stored === 'allow') return;
     if (stored === 'deny') throw new Error('User rejected');
 
-    const decision = await showPrompt(request);
+    const decision = await showPrompt({ ...request, rememberable });
 
-    if (decision.remember) {
+    if (decision.remember && rememberable) {
       setPreviewPermission(projectId, user.pubkey, scope, decision.allowed);
     }
 
@@ -110,6 +137,19 @@ export function usePreviewSignerRpc(projectId: string) {
       throw new Error('User rejected');
     }
   }, [projectId, user, showPrompt]);
+
+  /** The user's events a deletion targets by id, from relays. */
+  const lookupDeletionTargets = useCallback(async (template: { kind: number; content: string; tags: unknown; created_at: number }): Promise<NostrEvent[]> => {
+    if (!user) return [];
+    const filter = deletionLookupFilter(template, user.pubkey);
+    if (!filter) return [];
+    try {
+      const events = await nostr.query([filter], { signal: AbortSignal.timeout(5000) });
+      return events.filter((e) => e.pubkey === user.pubkey);
+    } catch {
+      return [];
+    }
+  }, [nostr, user]);
 
   const onRpc = useCallback(async (method: string, params: unknown): Promise<unknown> => {
     if (!user) throw new Error('Not logged in');
@@ -139,14 +179,22 @@ export function usePreviewSignerRpc(projectId: string) {
           dTag = dTags[0] ?? '';
         }
 
-        await checkPermission({ type: 'signEvent', kind, dTag, event });
-
-        return await signer.signEvent({
+        const template = {
           kind,
           content: typeof event.content === 'string' ? event.content : '',
           tags: Array.isArray(event.tags) ? event.tags as NostrEvent['tags'] : [],
           created_at: typeof event.created_at === 'number' ? event.created_at : Math.floor(Date.now() / 1000),
-        });
+        };
+
+        const target = describeSignTarget(template);
+        let destructive = false;
+        if (kind === 5) {
+          destructive = deletesSensitiveRecord(template, await lookupDeletionTargets(template));
+        }
+
+        await checkPermission({ type: 'signEvent', kind, dTag, event, target, destructive });
+
+        return await signer.signEvent(template);
       }
 
       case 'nostr.nip04.encrypt':
@@ -180,13 +228,22 @@ export function usePreviewSignerRpc(projectId: string) {
         // kept apart from one for messages with others.
         const self = pubkey.toLowerCase() === user.pubkey;
         await checkPermission({ type, kind: null, dTag: null, self });
-        return await crypto.decrypt(pubkey, ciphertext);
+        const plaintext = await crypto.decrypt(pubkey, ciphertext);
+
+        // A grant to decrypt doesn't cover a secret: the preview can fetch a
+        // wallet's or another app's ciphertext from relays and ask for it.
+        const secret = sensitivePlaintextType(plaintext);
+        if (secret) {
+          const decision = await showPrompt({ type, kind: null, dTag: null, self, secret, rememberable: false });
+          if (!decision.allowed) throw new Error('User rejected');
+        }
+        return plaintext;
       }
 
       default:
         throw new Error(`Method not found: ${method}`);
     }
-  }, [user, checkPermission]);
+  }, [user, checkPermission, showPrompt, lookupDeletionTargets]);
 
   return { onRpc, pendingPrompt, resolvePrompt };
 }

@@ -6,7 +6,12 @@
  * one app's record can't be used to overwrite another's. Encryption and
  * decryption are remembered per operation, with decrypting data encrypted to
  * the user's own key kept separate from decrypting messages with others.
+ *
+ * Some scopes are never remembered (see `canRememberPreviewPermission`), and
+ * grants stored for them before that rule are dropped when read.
  */
+import { isSensitiveRecord, NEVER_REMEMBER_SIGN_KINDS } from '@/lib/previewSignerGuards';
+
 
 export type PreviewPermissionType =
   | 'signEvent'
@@ -35,13 +40,27 @@ interface PreviewAllowance {
 
 const STORAGE_KEY = 'shakespeare:preview-permissions';
 
+/**
+ * Whether a decision for `scope` may be remembered. Signing deletions, relay,
+ * Blossom and HTTP auth, NIP-46 and wallet requests, the Cashu wallet's
+ * events, or a wallet backup's kind 30078 record is asked about every time.
+ */
+export function canRememberPreviewPermission(scope: PreviewPermissionScope): boolean {
+  if (scope.type !== 'signEvent' || scope.kind === null) return true;
+  if (NEVER_REMEMBER_SIGN_KINDS.has(scope.kind)) return false;
+  return !isSensitiveRecord(scope.kind, scope.dTag);
+}
+
 function readAllowances(): PreviewAllowance[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]');
     if (!Array.isArray(parsed)) return [];
     return (parsed as PreviewAllowance[]).map((a) => ({
       ...a,
-      permissions: Array.isArray(a.permissions) ? a.permissions : [],
+      // Grants stored before a scope stopped being remembered are dropped.
+      permissions: Array.isArray(a.permissions)
+        ? a.permissions.filter((p) => p && typeof p === 'object' && canRememberPreviewPermission(p))
+        : [],
     }));
   } catch {
     return [];
@@ -61,6 +80,7 @@ export function getPreviewPermission(
   userPubkey: string,
   scope: PreviewPermissionScope,
 ): 'allow' | 'deny' | 'ask' {
+  if (!canRememberPreviewPermission(scope)) return 'ask';
   const allowance = readAllowances().find((a) => a.projectId === projectId && a.userPubkey === userPubkey);
   const match = allowance?.permissions.find((p) => matchesScope(p, scope));
   if (!match) return 'ask';
@@ -74,6 +94,7 @@ export function setPreviewPermission(
   scope: PreviewPermissionScope,
   allowed: boolean,
 ): void {
+  if (!canRememberPreviewPermission(scope)) return;
   const allowances = readAllowances();
   let allowance = allowances.find((a) => a.projectId === projectId && a.userPubkey === userPubkey);
   if (!allowance) {

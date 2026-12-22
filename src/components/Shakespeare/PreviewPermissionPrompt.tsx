@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, KeyRound, Lock, Pen, X } from 'lucide-react';
+import { AlertTriangle, Check, KeyRound, Lock, Pen, X } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Label } from '@/components/ui/label';
 import type { PreviewPromptDecision, PreviewPromptState } from '@/hooks/usePreviewSignerRpc';
+import { MAX_LISTED_TARGETS, type PreviewSignTarget } from '@/lib/previewSignerGuards';
 
 interface PreviewPermissionPromptProps {
   prompt: PreviewPromptState;
@@ -15,6 +16,67 @@ interface PreviewPermissionPromptProps {
 
 function truncate(str: string, max: number): string {
   return str.length <= max ? str : str.slice(0, max) + '\u2026';
+}
+
+/** A list of values, cut at MAX_LISTED_TARGETS with "and N more". */
+function TargetList({ items }: { items: string[] }) {
+  const { t } = useTranslation();
+  if (items.length === 0) return null;
+  const shown = items.slice(0, MAX_LISTED_TARGETS);
+  return (
+    <ul className="space-y-0.5">
+      {shown.map((item) => (
+        <li key={item} className="font-mono text-xs break-all">{truncate(item, 120)}</li>
+      ))}
+      {items.length > shown.length && (
+        <li className="text-xs text-muted-foreground">{t('previewSignerAndMore', { count: items.length - shown.length })}</li>
+      )}
+    </ul>
+  );
+}
+
+/** What a signature that is asked about every time would act on. */
+function SignTargetDetails({ target }: { target: PreviewSignTarget }) {
+  const { t } = useTranslation();
+  const unknown = t('previewSignerTargetUnknown');
+  let label: string;
+  let body: React.ReactNode;
+  switch (target.type) {
+    case 'httpAuth':
+      label = t('previewSignerTargetHttpAuth');
+      body = <p className="font-mono text-xs break-all">{target.method ?? 'GET'} {target.url ?? unknown}</p>;
+      break;
+    case 'blossomAuth':
+      label = t('previewSignerTargetBlossomAuth', { action: target.action ?? unknown });
+      body = <TargetList items={[...target.servers, ...target.hashes]} />;
+      break;
+    case 'relayAuth':
+      label = t('previewSignerTargetRelayAuth');
+      body = <p className="font-mono text-xs break-all">{target.relay ?? unknown}</p>;
+      break;
+    case 'deletion':
+      label = t('previewSignerTargetDeletion', { count: target.ids.length + target.coordinates.length });
+      body = <TargetList items={[...target.coordinates, ...target.ids, ...target.kinds.map((k) => `kind ${k}`)]} />;
+      break;
+    case 'nip46':
+      label = t('previewSignerTargetNip46');
+      body = <p className="font-mono text-xs break-all">{target.peer ?? unknown}</p>;
+      break;
+    case 'nwc':
+      label = t('previewSignerTargetNwc');
+      body = <p className="font-mono text-xs break-all">{target.wallet ?? unknown}</p>;
+      break;
+    case 'ecash':
+      label = t('previewSignerTargetEcash');
+      body = null;
+      break;
+  }
+  return (
+    <div className="rounded-lg border bg-muted/30 p-3 space-y-1">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      {body}
+    </div>
+  );
 }
 
 /**
@@ -51,6 +113,12 @@ export function PreviewPermissionPrompt({ prompt, onResolve }: PreviewPermission
     case 'nip04.decrypt':
     case 'nip44.decrypt':
       icon = <KeyRound className="size-5 text-violet-500" />;
+      if (prompt.secret) {
+        icon = <AlertTriangle className="size-5 text-destructive" />;
+        title = t('previewSignerDecryptSecret');
+        description = t(`previewSignerDecryptSecret_${prompt.secret}`);
+        break;
+      }
       title = t(prompt.self ? 'previewSignerDecryptSelf' : 'previewSignerDecrypt', { nip });
       description = t(prompt.self ? 'previewSignerDecryptSelfDescription' : 'previewSignerDecryptDescription');
       break;
@@ -59,7 +127,7 @@ export function PreviewPermissionPrompt({ prompt, onResolve }: PreviewPermission
   const eventContent = typeof prompt.event?.content === 'string' ? prompt.event.content : undefined;
   const eventJson = prompt.event ? JSON.stringify(prompt.event, null, 2) : null;
 
-  const resolve = (allowed: boolean) => onResolve({ allowed, remember });
+  const resolve = (allowed: boolean) => onResolve({ allowed, remember: prompt.rememberable && remember });
 
   return (
     <div className="absolute inset-0 z-20 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
@@ -78,6 +146,15 @@ export function PreviewPermissionPrompt({ prompt, onResolve }: PreviewPermission
               <p className="text-xs text-muted-foreground mt-0.5">{description}</p>
             </div>
           </div>
+
+          {prompt.destructive && (
+            <div className="flex items-start gap-2 rounded-lg border border-destructive/50 bg-destructive/10 p-3">
+              <AlertTriangle className="size-4 shrink-0 mt-0.5 text-destructive" />
+              <p className="text-xs text-destructive">{t('previewSignerDeleteWallet')}</p>
+            </div>
+          )}
+
+          {prompt.target && <SignTargetDetails target={prompt.target} />}
 
           {eventContent && (
             <div className="rounded-lg border bg-muted/30 p-3">
@@ -104,6 +181,7 @@ export function PreviewPermissionPrompt({ prompt, onResolve }: PreviewPermission
             </Collapsible>
           )}
 
+          {prompt.rememberable ? (
           <div className="flex items-center gap-2 pt-1">
             <Checkbox
               id="preview-signer-remember"
@@ -117,6 +195,9 @@ export function PreviewPermissionPrompt({ prompt, onResolve }: PreviewPermission
               {t('previewSignerRemember')}
             </Label>
           </div>
+          ) : (
+            <p className="text-xs text-muted-foreground pt-1">{t('previewSignerAskEveryTime')}</p>
+          )}
         </div>
 
         <div className="flex gap-2 px-5 pb-5">
